@@ -1,0 +1,13 @@
+[package]
+name = "chronos-arch"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
