@@ -1,0 +1,17 @@
+[package]
+name = "chronos-dwarf"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+
+[dependencies]
+chronos-arch = { path = "../chronos-arch" }
+gimli = { workspace = true }
+object = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+chronos-ptrace = { path = "../chronos-ptrace" }
