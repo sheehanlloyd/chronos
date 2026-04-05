@@ -1,0 +1,17 @@
+[package]
+name = "chronos-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "chronos"
+path = "src/main.rs"
+
+[dependencies]
+chronos-arch = { path = "../chronos-arch" }
+chronos-ptrace = { path = "../chronos-ptrace" }
+libc = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
