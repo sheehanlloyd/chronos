@@ -1,9 +1,8 @@
-//! The `chronos` command-line binary: launcher for the Chronos AArch64
-//! reverse-execution debugger.
-//!
-//! `run` and `registers` exercise the M1 process-control core.
+//! The `chronos` command-line binary: a gdb-like REPL and launcher for the
+//! Chronos AArch64 reverse-execution debugger.
 
 mod format;
+mod repl;
 mod trace;
 
 use anyhow::{Context, Result};
@@ -37,6 +36,14 @@ enum Command {
         /// Path to the target executable.
         target: String,
     },
+    /// Launch a target under an interactive debugging REPL.
+    Debug {
+        /// Path to the target executable.
+        target: String,
+        /// Arguments passed to the target.
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -46,6 +53,7 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Run { target, args } => run(&target, &args),
         Command::Registers { target } => registers(&target),
+        Command::Debug { target, args } => repl::run(&target, &args),
     }
 }
 
