@@ -1,0 +1,31 @@
+//! The Chronos debugger core: the inferior process model, software breakpoints,
+//! stepping, stop classification, and (in later milestones) unwinding and
+//! expression evaluation.
+//!
+//! # Responsibilities
+//! - Own a launched target and its address translator ([`Inferior`]).
+//! - Insert and remove software breakpoints and implement the AArch64 step-over
+//!   sequence ([`inferior`]).
+//! - Classify each stop into a semantic [`StopReason`] using `siginfo`.
+//!
+//! # Invariants
+//! - The PC at a breakpoint stop equals the breakpoint address; no off-by-four
+//!   adjustment is ever applied (AArch64 does not advance past a `BRK`).
+//! - All memory and register access is delegated to `chronos-ptrace`; this crate
+//!   contains no `unsafe`.
+
+#![warn(missing_docs)]
+
+pub mod breakpoint;
+pub mod dwarfexpr;
+pub mod error;
+pub mod expr;
+pub mod inferior;
+pub mod stop;
+pub mod unwind;
+pub mod vars;
+
+pub use breakpoint::{Breakpoint, BreakpointId, SourceLocation};
+pub use error::{CoreError, Result};
+pub use inferior::{Inferior, StackFrame};
+pub use stop::{classify_sigtrap, StopReason, TrapKind};
