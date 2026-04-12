@@ -22,11 +22,13 @@
 
 #![warn(missing_docs)]
 
+pub mod checkpoint;
 pub mod error;
 pub mod mem;
 pub mod raw;
 pub mod wait;
 
+pub use checkpoint::{open_file_fds, read_fd_offset};
 pub use error::{PtraceError, Result};
 pub use wait::{PtraceEvent, WaitOutcome, WaitResult};
 
