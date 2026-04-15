@@ -6,6 +6,7 @@ members = [
   "crates/chronos-dwarf",
   "crates/chronos-cli",
   "crates/chronos-core",
+  "crates/chronos-record",
 ]
 
 
