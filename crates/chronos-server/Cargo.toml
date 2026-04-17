@@ -1,0 +1,19 @@
+[package]
+name = "chronos-server"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+
+[dependencies]
+axum = { workspace = true, features = ["ws"] }
+tokio = { workspace = true, features = ["net", "time"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rust-embed = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }

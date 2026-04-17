@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>chronos</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="topbar">
+    <div id="brand">chronos<span id="brand-arrow">&#x21ba;</span></div>
+    <div id="controls">
+      <div class="ctl-group" id="ctl-reverse" title="reverse execution">
+        <button data-cmd="reverse_continue" title="reverse continue  (r)">&#x23ee;&#xfe0e; rc</button>
+        <button data-cmd="reverse_next" title="reverse next  (shift+&#x2190;)">&#x25c0;&#xfe0e; rn</button>
+        <button data-cmd="reverse_step" title="reverse step  (&#x2190;)">&#x25c2; rs</button>
+      </div>
+      <div class="ctl-group" id="ctl-forward" title="forward execution">
+        <button data-cmd="step" title="step  (&#x2192;)">s &#x25b8;</button>
+        <button data-cmd="next" title="next  (shift+&#x2192;)">n &#x25b6;&#xfe0e;</button>
+        <button data-cmd="continue" title="continue  (c)">c &#x23ed;&#xfe0e;</button>
+        <button data-cmd="finish" title="finish  (f)">fin &#x2934;&#xfe0e;</button>
+      </div>
+    </div>
+    <div id="status-area">
+      <span id="status-pill" class="pill">connecting</span>
+      <span id="stop-reason" class="dim"></span>
+      <span id="cur-loc" class="mono"></span>
+      <span id="cur-pc" class="mono dim"></span>
+    </div>
+  </header>
+
+  <main id="layout">
+    <section class="panel" id="source-panel">
+      <header class="panel-head">
+        <span id="source-title">source</span>
+        <span class="dim panel-hint">click gutter to toggle breakpoint</span>
+      </header>
+      <div id="source" class="mono"></div>
+    </section>
+
+    <aside id="sidebar">
+      <section class="panel" id="stack-panel">
+        <header class="panel-head">call stack</header>
+        <ol id="stack" class="mono"></ol>
+      </section>
+
+      <section class="panel" id="vars-panel">
+        <header class="panel-head">variables<span id="vars-frame" class="dim panel-hint"></span></header>
+        <div id="vars" class="mono">
+          <div class="var-group" id="args-group">
+            <div class="var-group-label">args</div>
+            <div id="args-list"></div>
+          </div>
+          <div class="var-group">
+            <div class="var-group-label">locals</div>
+            <div id="locals-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="regs-panel">
+        <header class="panel-head">registers</header>
+        <div id="regs" class="mono"></div>
+        <div id="pstate" class="mono"></div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="panel" id="timeline-panel">
+    <header class="panel-head">
+      <span>execution timeline</span>
+      <span class="dim panel-hint">drag to travel &mdash; left is the past</span>
+      <span id="tl-step" class="mono"></span>
+    </header>
+    <div id="tl-wrap">
+      <div id="tl-track">
+        <div id="tl-fill"></div>
+        <div id="tl-markers"></div>
+        <div id="tl-thumb"></div>
+      </div>
+      <div id="tl-legend" class="dim">
+        <span><span class="lg lg-cp"></span>checkpoint</span>
+        <span><span class="lg lg-hit"></span>breakpoint hit</span>
+        <span><span class="lg lg-now"></span>now</span>
+      </div>
+    </div>
+  </footer>
+
+  <div id="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
