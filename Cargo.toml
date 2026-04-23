@@ -1,19 +1,10 @@
 [workspace]
 resolver = "2"
-members = [
-  "crates/chronos-arch",
-  "crates/chronos-ptrace",
-  "crates/chronos-dwarf",
-  "crates/chronos-cli",
-  "crates/chronos-core",
-  "crates/chronos-record",
-  "crates/chronos-server",
-]
-
+members = ["crates/*", "tests", "fuzz"]
 
 [workspace.dependencies]
-gimli        = "0.31"
-object       = "0.36"
+gimli        = "0.31"      # DWARF parsing
+object       = "0.36"      # ELF parsing
 memmap2      = "0.9"
 nix          = { version = "0.29", features = ["ptrace", "process", "signal", "personality", "fs"] }
 libc         = "0.2"
@@ -29,6 +20,7 @@ axum         = "0.8"
 tokio        = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 rust-embed = "8"
 
+# dev-dependencies, per SPEC.md §2
 proptest     = "1"
 insta        = "1"
 tempfile     = "3"

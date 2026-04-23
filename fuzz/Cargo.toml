@@ -1,0 +1,16 @@
+[package]
+name = "chronos-fuzz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Seeded C-program generator fuzzing Chronos's nondeterminism handling (SPEC §6)"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+thiserror = { workspace = true }
+chronos-tests = { path = "../tests" }
+
+[[bin]]
+name = "chronos-fuzz"
+path = "src/main.rs"

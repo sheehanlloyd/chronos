@@ -1,0 +1,13 @@
+[package]
+name = "chronos-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Test harness library and integration tests for Chronos"
+
+[dependencies]
+libc = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
