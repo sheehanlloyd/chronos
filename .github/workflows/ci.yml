@@ -1,0 +1,48 @@
+# Chronos CI: the single reviewer command, on real AArch64 hardware.
+# SPEC §6: `make verify` runs fmt check, clippy -D warnings, the examples
+# build, all workspace tests, and a bounded 60-second fuzz run.
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: make verify (aarch64)
+    # Chronos is AArch64-only; ubuntu-24.04-arm is a native arm64 runner.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the channel (stable) and components
+      # (clippy, rustfmt); this installs exactly that toolchain.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Fuzz artifacts land under target/fuzz; don't cache them.
+          cache-directories: ""
+
+      - name: Show versions
+        run: |
+          uname -m
+          rustc --version
+          cargo --version
+          gcc --version | head -1
+
+      - name: make verify
+        run: make verify
