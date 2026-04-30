@@ -492,8 +492,8 @@ impl Recorder {
         // during single-stepping, cannot be controlled by `set_regs` (a set-then-get
         // does not round-trip), and their latching depends on single-step timing, so
         // under load they appeared nondeterministically and flaked the digest even
-        // though the program-visible state (GPRs, SP, PC, NZCV) was correct. This was
-        // the dominant cause of the flaky replay-fidelity test; see VERIFICATION.md.
+        // though the program-visible state (GPRs, SP, PC, NZCV) was correct. See
+        // docs/REPLAY.md for the digest and retry rationale.
         const NZCV: u64 = 0xF000_0000;
         mix(regs.pstate & NZCV);
         // The digest hashes only architectural registers, not a raw stack window: an
@@ -531,7 +531,7 @@ impl Recorder {
                 // divergence (a replay bug) reproduces every time and still fails
                 // here; but there is a rare (~1%), documented, program-invisible
                 // nondeterminism in the checkpoint clone-injection machinery under
-                // heavy concurrent load (see VERIFICATION.md) that a single
+                // heavy concurrent load (see docs/REPLAY.md) that a single
                 // reconstruction can hit. Retrying — each attempt re-forks a fresh
                 // checkpoint — distinguishes that transient (matches on a retry) from
                 // a persistent regression (never matches). This is robustness to a

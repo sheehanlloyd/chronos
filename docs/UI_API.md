@@ -1,9 +1,9 @@
 # Chronos web UI ↔ server JSON contract
 
-This is the interface between chronos-server (Track B) and chronos-core/record.
-The server is built against the `DebugBackend` trait below; the UI is developed
-against a `MockBackend` implementing the same trait, and the real backend is wired
-in when M5/M6 land. Loopback only (127.0.0.1).
+JSON contract between `chronos-server` and the embedded UI. The server talks to
+a `DebugBackend` trait; `MockBackend` implements it for UI work without a live
+target, and `chronos-cli` wires the real recorder for `chronos ui`. Loopback
+only (`127.0.0.1`).
 
 ## Backend trait (Rust, in chronos-server)
 

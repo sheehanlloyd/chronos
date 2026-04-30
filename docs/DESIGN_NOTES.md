@@ -1,7 +1,7 @@
 # Design notes — decisions considered and rejected
 
-The spec (§8) asks for the "why did you do it this way" record. Each entry
-states the alternative, why it lost, and what the choice cost.
+Why Chronos does things one way rather than another. Each entry states the
+alternative, why it lost, and what the choice cost.
 
 ## 1. Step-counting execution points, not perf_event_open counters
 
@@ -45,17 +45,17 @@ deterministic with ASLR disabled and identical ordering) instead of
 nullifying them and faking their returns. Syscall cancellation via
 `NT_ARM_SYSTEM_CALL` is implemented and empirically verified (spike 4:
 a cancelled `write` produced no bytes) and remains available for output
-suppression, but the happy path needs no nullification at all. The bugs this
-choice surfaced were real and are logged in `BUILD_LOG.md`: the child
-initially inherited the injection-time registers and patched SVC (fixed by
-restoring the child too), and `clone(SIGCHLD)` grandchildren caused a SIGCHLD
-storm during replay (fixed by using exit-signal 0).
+suppression, but the happy path needs no nullification at all. This choice
+also surfaced real bugs early: the child initially inherited the
+injection-time registers and patched SVC (fixed by restoring the child too),
+and `clone(SIGCHLD)` grandchildren caused a SIGCHLD storm during replay
+(fixed by using exit-signal 0).
 
 The known cost: forked children share open file descriptions, so file offsets
 are not isolated across a checkpoint. The primitives to fix this exist
 (`/proc/<pid>/fdinfo` offset capture, injected `lseek`) and were spike-proven,
-but they are **not wired into the replay loop** — `file_io` is documented as
-degraded rather than claimed.
+but they are **not wired into the replay loop** — targets that read files are
+refused at record start rather than claimed as supported.
 
 ## 3. Software BRK breakpoints, not NT_ARM_HW_BREAK
 

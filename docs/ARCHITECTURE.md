@@ -31,8 +31,8 @@ reviewable place.
                        └────────┬──────────┘
               ┌─────────────────┴──┐    ┌────────────────────┐
               │    chronos-cli     │───►│   chronos-server   │  HTTP/WS API +
-              │  REPL binary       │    │  (standalone; mock │  embedded UI.
-              └────────────────────┘    │   backend today)   │
+              │  REPL binary       │    │  (DebugBackend;    │  embedded UI.
+              └────────────────────┘    │   mock or live)    │
                                         └────────────────────┘
 ```
 

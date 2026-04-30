@@ -11,8 +11,6 @@ literature is x86-64, and this project is built from the ARM architecture
 manual and kernel sources instead — no `PTRACE_GETREGS`, no `0xCC`, no RIP
 rewind (see `docs/AARCH64.md`).
 
-<!-- DEMO GIF: examples/use_after_free reverse-continue to corrupting write -->
-
 ## Quickstart
 
 Prerequisites: an **aarch64** Linux machine (kernel 5.10+, glibc), stable Rust
@@ -20,7 +18,8 @@ Prerequisites: an **aarch64** Linux machine (kernel 5.10+, glibc), stable Rust
 Chronos refuses to build on any other architecture via a `compile_error!` guard.
 
 ```sh
-git clone <this repo> chronos && cd chronos
+git clone https://github.com/sheehanlloyd/chronos.git
+cd chronos
 make examples        # compile the C demo targets into examples/build/
 make                 # build the workspace
 cargo run -p chronos-cli -- run examples/build/hello
@@ -102,15 +101,14 @@ cancellation via the `NT_ARM_SYSTEM_CALL` regset is implemented and verified
   ptrace/regsets)   addr translate)   encodings, registers, newtypes
 ```
 
-## Verification
+## What works (and what doesn't)
 
-Every row below is backed by a test in `make verify` — including the two
-"unsupported/refused" rows, which are tested for the refusal path (`m6_refusal.rs`),
-not silently omitted. The one thing `make verify` does **not** cover is
-record/replay fuzzing: the fuzzer runs generated programs but does not replay them
-(see Fuzzing, below).
+Every claim below is covered by a test under `make verify`, including the
+unsupported cases — those are tested for the *refusal* path (`m6_refusal.rs`),
+not left as silent holes. The fuzzer is an exception: it exercises program
+generation and the toolchain, but does not record or replay (see Fuzzing).
 
-### Nondeterminism sources (SPEC §6.4) — honest status
+### Nondeterminism sources
 
 | Source | Handling | Status |
 |---|---|---|
@@ -144,7 +142,7 @@ run's, reporting the first diverging point on failure.
   memory is covered by the reverse-execution value tests. A rare, program-invisible
   nondeterminism in the checkpoint machinery under heavy concurrent recording is
   tolerated by retrying a diverging step (a genuine regression diverges persistently
-  and still fails). See `docs/REPLAY.md` and `VERIFICATION.md`.
+  and still fails). Details in `docs/REPLAY.md`.
 - Reverse demos (`crates/chronos-record/tests/m6_reverse.rs`): `loop_counter`
   reverse-stepped shows `counter` decreasing exactly as it increased;
   `use_after_free` reverse-continue lands exactly on line 22, the corrupting
@@ -153,16 +151,12 @@ run's, reporting the first diverging point on failure.
 ### Fuzzing
 
 A generative fuzzer (`make fuzz DURATION=300`) emits seeded small C programs
-exercising syscalls, file reads, clock and inline `MRS` counter reads,
-allocation and recursion patterns, compiles each, and checks it against a
-pluggable oracle. **The only oracle today is standalone-run correctness — it
-compiles and runs each generated program and checks it does not crash; it does
-NOT record or replay.** So the fuzzer gives broad coverage of the example
-generator and the toolchain, but **zero coverage of the record/replay engine.**
-A `ReplayFidelityOracle` plugs into the same `Oracle` trait and is the obvious
-next step, but is not yet implemented. (Runs are large and clean — e.g. 30932/30932
-programs passed in a 600s run — but that number measures program generation, not
-replay.)
+(syscalls, file reads, clocks, inline `MRS` counter reads, allocation,
+recursion), compiles each, and checks it against a pluggable oracle. Right now
+the only oracle is standalone-run correctness: compile, run, assert no crash.
+It does **not** record or replay, so it covers the generator and toolchain, not
+the record/replay engine. A replay-fidelity oracle on the same trait is the
+obvious next step; it is not implemented yet.
 
 ## Scope and limitations
 

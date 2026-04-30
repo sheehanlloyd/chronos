@@ -6,3 +6,12 @@
 .DS_Store
 .idea/
 .vscode/
+.claude/
+
+# Local scratch / private notes — not part of the public tree
+BUILD_LOG.md
+CLAUDE.md
+COMMIT_PLAN.md
+HANDOFF.md
+RESUME.md
+VERIFICATION.md

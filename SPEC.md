@@ -1,36 +1,50 @@
-# Chronos - Build Specification (AArch64 / ARM64 Linux)
+# Chronos — design specification (AArch64 Linux)
 
-You are building Chronos, a source-level reverse-execution debugger for AArch64 Linux, written in Rust. This document is the complete specification. Read all of it before writing code.
+Chronos is a source-level reverse-execution debugger for AArch64 Linux, written
+in Rust. This document is the design specification the implementation follows.
 
-**Architecture note, read this first.** Almost every debugger implementation, tutorial, and code sample in existence targets x86-64. This project targets AArch64. Do not carry x86 assumptions across. Specifically: there is no PTRACE_GETREGS on this architecture, breakpoints are not 0xCC, the PC does not advance past a trapping breakpoint, there is no fork syscall, PR_SET_TSC does not exist, and instruction-cache coherency is a real concern that x86 does not have. Every one of these is called out below. If you find yourself writing x86-64 code, stop and re-read the relevant section.
+**Architecture note.** Almost every debugger tutorial and sample targets
+x86-64. This project targets AArch64 on purpose. Do not carry x86 assumptions
+across: there is no `PTRACE_GETREGS`, breakpoints are not `0xCC`, the PC does
+not advance past a trapping breakpoint, there is no fork syscall, `PR_SET_TSC`
+does not exist, and instruction-cache coherency is a real concern. Each of
+these is called out below.
 
-This is a portfolio project intended to demonstrate deep systems engineering. Correctness, clarity, and verifiability matter more than feature count. A smaller subsystem that provably works beats a larger one that mostly works.
+This is a portfolio systems project. Correctness, clarity, and verifiability
+matter more than feature count. A smaller subsystem that provably works beats
+a larger one that mostly works.
 
-## 0. Ground rules - read first
-
-### Version control
-
-- Do not run `git commit`, `git push`, `git add`, `git tag`, or any command that mutates git state. The user commits manually.
-- `git init` is acceptable only if no repository exists. Nothing else.
-- Do create a well-formed `.gitignore` (`/target`, `/examples/build`, `*.o`, editor dirs).
-- At the end, produce `COMMIT_PLAN.md` (see SS11) listing a suggested commit sequence with messages and file sets. Do not execute it.
+## 0. Ground rules
 
 ### Working style
 
-- Build in the milestone order in SS5. Do not skip ahead. Each milestone must pass its acceptance criteria before you begin the next.
-- After each milestone, run the full test suite, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo fmt --check`. Fix everything before continuing.
-- When something does not work, diagnose it by running it and reading the trace output. Do not paper over a failure with a special case that makes a test pass.
-- If a specified approach turns out to be genuinely unworkable on this kernel, stop, write what you found into `docs/DESIGN_NOTES.md`, implement the best alternative, and document the tradeoff. Do not silently substitute.
-- No `unwrap()` or `expect()` in library code outside tests and main's top-level error handler. No `panic!` on user input or target-process misbehaviour. Errors are values.
-- No stubbed functions, no `todo!()`, no "in a real implementation we would" comments in the final tree. Anything unimplemented must be an explicit, documented scope boundary in the README, not a silent hole.
+- Build in the milestone order in §5. Each milestone should pass its acceptance
+  criteria before the next begins.
+- After each milestone: full test suite, `cargo clippy --all-targets
+  --all-features -- -D warnings`, and `cargo fmt --check`.
+- When something fails, diagnose it by running it and reading the trace — do
+  not paper over a failure with a special case that makes a test pass.
+- If a planned approach is genuinely unworkable on this kernel, document what
+  was found in `docs/DESIGN_NOTES.md`, implement the best alternative, and
+  record the tradeoff.
+- No `unwrap()` / `expect()` in library code outside tests and `main`'s
+  top-level error handler. No `panic!` on user input or target-process
+  misbehaviour. Errors are values.
+- No stubbed functions, no `todo!()`, no "in a real implementation…" comments
+  in the final tree. Anything unimplemented is an explicit, documented scope
+  boundary in the README.
 
-### Honesty requirement
+### Honesty
 
-The README will contain claims about what Chronos does. Every claim must be backed by a test that actually exercises it. If a feature works only for a subset of cases, the README states the subset. Do not overstate. An interviewer will run this.
+Every README claim must be backed by a test that exercises it. If a feature
+works only for a subset of cases, the README states the subset.
 
 ### API verification
 
-Where this document names a crate API, verify it against the docs for the version you actually resolve before writing against it. gimli and nix in particular have changed shape across versions, and nix's AArch64 ptrace surface differs from its x86-64 surface. If nix does not expose what you need, drop to libc directly inside chronos-ptrace and wrap it safely there. Never guess at an API.
+Where this document names a crate API, verify it against the docs for the
+version actually resolved. gimli and nix change shape across versions, and
+nix's AArch64 ptrace surface differs from x86-64. If nix does not expose what
+is needed, drop to libc inside `chronos-ptrace` and wrap it safely there.
 
 ## 1. What Chronos does
 
@@ -87,7 +101,7 @@ chronos/
 ├── Cargo.toml                        # workspace
 ├── README.md
 ├── LICENSE                           # MIT
-├── COMMIT_PLAN.md
+├── SPEC.md                           # this document
 ├── rust-toolchain.toml
 ├── .gitignore
 ├── Makefile                          # build examples, run full verification
@@ -102,12 +116,13 @@ chronos/
 ├── ui/                               # web frontend source
 ├── examples/                         # C targets used by tests and demos
 ├── tests/                            # workspace-level integration tests
-├── fuzz/                             # replay-fidelity fuzzing harness
+├── fuzz/                             # generative fuzz harness
 └── docs/
      ├── ARCHITECTURE.md
-     ├── AARCH64.md                   # architecture-specific notes - see SS8
+     ├── AARCH64.md                   # architecture-specific notes
      ├── DESIGN_NOTES.md
-     └── REPLAY.md
+     ├── REPLAY.md
+     └── SPIKES.md
 ```
 
 chronos-arch is new relative to a typical x86 design and it is deliberate: isolating instruction encodings, the register model, and instruction scanning into one crate makes the AArch64-specific reasoning reviewable in one place, and unit-testable without a process.
@@ -366,7 +381,8 @@ Leak checks. After every integration test, assert no orphaned checkpoint process
 
 `make verify` runs: fmt check, clippy with -D warnings, unit tests, integration tests, replay fidelity, and a 60-second fuzz run. This is the single command a reviewer runs.
 
-Add .github/workflows/ci.yml running `make verify` on an ARM64 runner (ubuntu-24.04-arm). Do not commit it - leave it for the user.
+Add `.github/workflows/ci.yml` running `make verify` on an ARM64 runner
+(`ubuntu-24.04-arm`).
 
 ## 7. Code quality standards
 
@@ -379,111 +395,61 @@ Add .github/workflows/ci.yml running `make verify` on an ARM64 runner (ubuntu-24
 
 ## 8. Documentation
 
-README.md - what a reviewer reads first, and often all they read:
+README.md — first thing a reviewer reads:
 
 1. One-sentence description, then two sentences on what reverse execution means and why it matters. State AArch64 prominently and frame it as deliberate.
-2. Demo GIF placeholder: `<!-- DEMO GIF: examples/use_after_free reverse-continue to corrupting write -->`.
-3. Quickstart that works on a fresh clone: prerequisites, make, one concrete command with expected output.
-4. How it works - 300-500 words on ptrace control, BRK patching, DWARF resolution, checkpoint-by-clone-injection, and syscall nullification via NT_ARM_SYSTEM_CALL. Include an ASCII architecture diagram.
-5. Verification section, near the top. The nondeterminism table from SS6.4, replay-fidelity results (examples covered, checkpoints compared, states verified), fuzzing results (programs generated, pass rate). Real numbers from an actual run.
-6. Scope and limitations, plainly and without apology.
-7. Command reference.
-8. Building and testing, including `make verify`.
+2. Quickstart that works on a fresh clone: prerequisites, make, one concrete command with expected output.
+3. How it works — ptrace control, BRK patching, DWARF resolution, checkpoint-by-clone-injection, and syscall handling via `NT_ARM_SYSTEM_CALL`. Include an ASCII architecture diagram.
+4. What works / what doesn't — the nondeterminism table from §6.4, replay-fidelity coverage, fuzzing scope. Prefer measured claims over marketing.
+5. Scope and limitations, stated plainly.
+6. Command reference.
+7. Building and testing, including `make verify`.
 
-docs/AARCH64.md - the architecture-specific reference: register model and NT_PRSTATUS layout, why PTRACE_GETREGS is unavailable, BRK encoding and the no-PC-rewind behaviour you observed, I-cache coherency and why code writes go through PTRACE_POKETEXT, NT_ARM_SYSTEM_CALL for syscall cancellation, MRS counter-read encodings you verified by assembling them, DWARF register numbering, PAC considerations. This document is a significant part of what makes the project impressive - it is evidence you worked from architecture references rather than from a tutorial. Write it as you go.
+`docs/AARCH64.md` — architecture reference: register model and `NT_PRSTATUS` layout, why `PTRACE_GETREGS` is unavailable, BRK encoding and no-PC-rewind behaviour, I-cache coherency and why code writes go through `PTRACE_POKETEXT`, `NT_ARM_SYSTEM_CALL`, MRS encodings verified by assembling them, DWARF register numbering, PAC considerations.
 
-docs/ARCHITECTURE.md - crate responsibilities, data flow, key types, reasoning behind the workspace split.
+`docs/ARCHITECTURE.md` — crate responsibilities, data flow, key types, why the workspace is split this way.
 
-docs/REPLAY.md - the determinism argument in full: execution points, why replay is faithful, the syscall policy table, every nondeterminism source and its handling, and the hazards you hit while building (fd sharing, vDSO, PIE offsets, I-cache) with resolutions. Write it as you go.
+`docs/REPLAY.md` — the determinism argument: execution points, why replay is faithful, the syscall policy table, every nondeterminism source and its handling, and hazards found while building (fd sharing, vDSO, PIE offsets, I-cache) with resolutions.
 
-docs/DESIGN_NOTES.md - decisions considered and rejected with reasons: perf_event_open counting vs. step counting, CRIU vs. clone-injection checkpoints, software vs. hardware breakpoints (NT_ARM_HW_BREAK), why AArch64 rather than x86-64. An interviewer will ask "why did you do it this way"; this is where the answer lives.
+`docs/DESIGN_NOTES.md` — decisions considered and rejected: step counting vs `perf_event_open`, CRIU vs clone injection, software vs hardware breakpoints, why AArch64 rather than x86-64.
 
-## 9. Self-verification before reporting completion
+## 9. Verification checklist
 
-Run every item and report actual results. Do not claim completion without having run these.
+Before calling the project done, confirm:
 
 1. `uname -sm` prints Linux aarch64.
-2. `rm -rf target && cargo build --release` from clean - succeeds, zero warnings.
-3. `cargo clippy --all-targets --all-features -- -D warnings` - clean.
-4. `cargo fmt --check` - clean.
-5. `make verify` - all green. Paste the summary.
-6. Every command in the README quickstart, executed verbatim, produces the documented output.
-7. The use_after_free reverse-continue demo works end to end.
-8. `chronos ui` serves a functional UI from the release binary with no npm step.
-9. `ps` shows no orphaned processes after every example exits.
+2. `rm -rf target && cargo build --release` succeeds with zero warnings.
+3. `cargo clippy --all-targets --all-features -- -D warnings` is clean.
+4. `cargo fmt --check` is clean.
+5. `make verify` is green.
+6. Every command in the README quickstart produces the documented output.
+7. The `use_after_free` reverse-continue demo works end to end.
+8. `chronos ui` serves a usable UI from the release binary with no npm step.
+9. `ps` shows no orphaned processes after examples exit.
 10. `grep -rn "todo!\|unimplemented!\|FIXME\|XXX" crates/` returns nothing.
-11. `grep -rn "unwrap()\|expect(" crates/ --include="*.rs" | grep -v "tests\|main.rs"` returns nothing, or every hit is justified in a comment.
-12. Every claim in the README maps to a passing test. List the mapping.
-13. Every AArch64 encoding claim in docs/AARCH64.md was verified by assembling it, not assumed.
+11. Library `unwrap()` / `expect(` hits outside tests are justified in a comment.
+12. Every README claim maps to a passing test.
+13. Every AArch64 encoding claim in `docs/AARCH64.md` was verified by assembling
+    it, not assumed from memory.
 
-Then write a completion report: what works, what does not, what you changed from this spec and why, and every limitation you discovered that is not already documented. Understate rather than overstate. If reverse-continue works only for a subset of cases, say exactly which.
+Document limitations honestly. Prefer understating over overstating.
 
-## 10. If you run out of room
+## 10. Scope priority
 
-Stop at a coherent boundary rather than leaving partial work everywhere. Priority order:
+If time is limited, stop at a coherent boundary rather than leaving partial
+work everywhere:
 
-1. M0-M3 (process control, addressing, breakpoints) - non-negotiable foundation.
-2. M4-M5 (DWARF, variables, backtraces) - this is already a real debugger.
-3. M6 (record/replay) - the differentiator.
-4. M7 (web UI) - presentation.
+1. M0–M3 (process control, addressing, breakpoints) — foundation.
+2. M4–M5 (DWARF, variables, backtraces) — already a real debugger.
+3. M6 (record/replay) — the differentiator.
+4. M7 (web UI) — presentation.
 
-A complete M0-M5 with excellent tests and a thorough docs/AARCH64.md is far more valuable than all seven milestones half-working. Report clearly where you stopped and what remains.
+A solid M0–M5 with strong tests and a thorough `docs/AARCH64.md` is more
+valuable than seven half-working milestones.
 
-## 11. Suggested commit order
+## 11. Suggested commit shape
 
-Write this to COMMIT_PLAN.md. Do not execute any git commands. For each commit list the message and exact files.
-
-1. chore: initialise workspace, toolchain, gitignore, licence
-2. chore: add Makefile and C example targets
-3. feat(tracing): structured ptrace/wait/signal tracing behind --trace
-4. feat(arch): AArch64 register model and instruction word primitives
-5. feat(ptrace): GETREGSET/SETREGSET register access via NT_PRSTATUS
-6. feat(ptrace): memory access with separate data and code write paths
-7. feat(core): target launch with ASLR disabled
-8. feat(core): wait-status decoding and stop classification
-9. test(core): stop classification unit tests
-10. feat(dwarf): ELF loading and load-base resolution via auxv
-11. feat(core): ModuleAddr/VirtAddr newtypes and translation
-12. test(core): PIE and non-PIE address translation tests
-13. feat(arch): BRK encoding and aligned instruction word patching
-14. feat(core): software breakpoints and step-over sequence
-15. feat(cli): REPL with break, continue, stepi, registers, examine
-16. test(core): breakpoint hit-count and PC-at-trap tests
-17. feat(dwarf): multi-CU line table index
-18. feat(dwarf): DIE index for subprograms, variables, and scopes
-19. feat(dwarf): type model and resolution
-20. feat(core): source-level break, step, next, list
-21. test(dwarf): line table and type fixtures
-22. feat(dwarf): CFI-based unwinding via .eh_frame
-23. feat(dwarf): DWARF location expression evaluator
-24. feat(core): frame selection, backtrace, locals, args
-25. feat(core): expression parser and value formatting
-26. test(core): backtrace and variable inspection integration tests
-27. feat(record): execution point model and ordering
-28. feat(record): checkpoint creation via clone syscall injection
-29. feat(record): checkpoint eviction and lifecycle management
-30. feat(record): syscall recording under PTRACE_SYSCALL
-31. feat(record): syscall cancellation via NT_ARM_SYSTEM_CALL
-32. feat(record): fd offset capture and restoration
-33. feat(arch): MRS generic-timer read detection and encoding
-34. feat(record): counter-read trapping and value injection
-35. feat(record): vDSO clock entry point patching
-36. feat(core): reverse-stepi, reverse-step, reverse-next
-37. feat(core): reverse-continue
-38. test(record): replay fidelity harness
-39. test(record): reverse execution integration tests
-40. test(fuzz): generative replay fidelity fuzzer
-41. feat(server): HTTP and WebSocket debug API
-42. feat(ui): source, stack, variables, and registers views
-43. feat(ui): execution timeline scrubber
-44. feat(server): embed UI assets into the release binary
-45. docs: AArch64 architecture notes
-46. docs: architecture, replay design, and design notes
-47. docs: README with verification results and limitations
-48. ci: GitHub Actions running make verify on ARM64
-
-Adjust to reflect what you actually built. Keep each commit independently buildable - a bisect should never land on a broken tree.
-
-## 12. Reminder
-
-Do not commit. Do not push. Do not stage. Leave the working tree dirty and hand the user COMMIT_PLAN.md.
+Keep history milestone-shaped and independently buildable so a bisect never
+lands on a broken tree. Rough order: workspace scaffold → examples → arch →
+ptrace → dwarf → core → CLI → record → server/UI → tests/fuzz → docs → CI.
+Adjust to match what was actually built.

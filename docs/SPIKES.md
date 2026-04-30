@@ -1,11 +1,11 @@
-# Phase 0 Spikes — empirical results
+# Phase 0 spikes — empirical results
 
-Every fact Chronos relies on was verified against this kernel before any milestone
-code was written. Sources are throwaway C programs under `/tmp/spikes/`. Spikes 9–10
-(gimli CFA + crate APIs) were run as a Rust project by a parallel investigation track;
-their results are folded into `docs/AARCH64.md` and `docs/ARCHITECTURE.md`.
+Facts Chronos relies on were checked against this kernel before the debugger
+itself was written. Early checks were small throwaway C programs; the gimli
+CFA and crate-API checks were a short Rust probe whose results are folded into
+`docs/AARCH64.md` and `docs/ARCHITECTURE.md`.
 
-Platform: `Linux aarch64`, kernel 6.8.0, glibc, gcc. Run date 2026-08-12.
+Platform: `Linux aarch64`, kernel 6.8.0, glibc, gcc.
 
 ## Spike 1 — Register access (NT_PRSTATUS)  ✓ confirms SPEC
 ```
@@ -108,8 +108,9 @@ e.g. `mrs x30, cntvct_el0 = 0xd53be05e`, `mrs x15, cntpct_el0 = 0xd53be02f`. The
 destination register is the low 5 bits; all 32 are therefore covered by the same mask.
 
 ## Summary
-All eight local spikes confirm the SPEC's AArch64 assumptions. The one deviation
-(spike 3's I-cache staleness not reproducing) is documented and does not affect the
-design, which already routes all code writes through `PTRACE_POKETEXT`. Nothing found
-here blocks any milestone. The two highest-risk items — syscall cancellation (spike 4)
-and vDSO patching (spike 7) — both work.
+
+All eight local spikes matched the AArch64 assumptions in `SPEC.md`. The one
+surprise (spike 3: I-cache staleness not reproducing as expected) is documented
+and does not change the design, which already routes code writes through
+`PTRACE_POKETEXT`. The two highest-risk items — syscall cancellation (spike 4)
+and vDSO patching (spike 7) — both worked on this kernel.

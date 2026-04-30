@@ -1,7 +1,7 @@
 # Chronos status
 
-Living table. Every README claim must be derivable from this file.
-States: `working` | `working-with-caveats` | `degraded` | `not-implemented`.
+Feature status relative to the README. States: `working` |
+`working-with-caveats` | `degraded` | `not-implemented`.
 
 | Item | Status | Notes |
 |---|---|---|
@@ -12,11 +12,11 @@ States: `working` | `working-with-caveats` | `degraded` | `not-implemented`.
 | M4 DWARF lines/symbols/types | working | multi-CU line table; DIE index (subprograms/vars/scopes); type model (char=unsigned on AArch64); break file:line/func, step/next/list |
 | M5 unwinding + variables | working | .eh_frame CFI unwinding; DWARF location evaluator; expression parser; value formatting (scalars/char/ptr-string/array/struct/enum); backtrace/frame/print/info locals/args |
 | M6 record/replay | working-with-caveats | reverse-stepi/step/continue + seek; clone-injection checkpoints; MRS record+inject (direct counter reads only); replay-fidelity harness. Targets using vDSO clocks or file/external input are **refused at record start** (SPEC §6.4), not mis-recorded. Not handled: getrandom/sockets/async-signals/MAP_SHARED (all refused if imported, or out of scope) |
-| M7 web UI | working | chronos-server (Track B) + ui/dist; RecorderBackend wires the real recorder; `chronos ui <target>` serves the live timeline; reverse-continue over HTTP verified |
+| M7 web UI | working | chronos-server + ui/dist; RecorderBackend wires the real recorder; `chronos ui <target>` serves the live timeline; reverse-continue over HTTP verified |
 | Replay fidelity harness | working | tests/replay_fidelity.rs: register+NZCV digest per interior execution point matches across the 4 supported examples; PSTATE debug bits masked; diverging steps retried to tolerate a rare concurrent-recording glitch |
 | Fuzzing harness | working (program-run only) | chronos-fuzz seeded generator; make fuzz DURATION=n; standalone-run oracle — runs programs, does NOT record/replay (no replay coverage) |
 | Refuse-to-record guard | working | vDSO clock / file-read / external-input imports refused at record start (SPEC §6.4); tested in m6_refusal.rs |
-| Test infra | working | chronos-tests Watchdog/LeakCheck/guards (Track C) |
+| Test infra | working | chronos-tests Watchdog/LeakCheck/process guards |
 | Multi-threaded target rejection | working | PTRACE_O_TRACECLONE set; clone/fork event during resume → clear error |
 | Docs | working | SPIKES, AARCH64, REPLAY, ARCHITECTURE, DESIGN_NOTES written; README present |
 
