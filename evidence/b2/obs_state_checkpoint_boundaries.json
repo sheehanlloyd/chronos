@@ -13,49 +13,50 @@
   "runs": [
     {
       "arrival": "loop_body#9",
-      "arrival_step": 2145,
+      "arrival_step": 2142,
       "arrivals_by_boundary": {
-        "after_checkpoint": 2,
-        "before_checkpoint": 2,
-        "checkpoint": 2,
+        "after_checkpoint": 3,
+        "before_checkpoint": 3,
+        "checkpoint": 4,
         "final": 1,
-        "interior": 55
+        "interior": 51
       },
       "arrivals_observed": 62,
-      "checkpoint_interval": 33,
+      "checkpoint_interval": 17,
       "disagreements": 0,
       "field_comparisons": 836,
       "position": "at",
       "strict_verify": "not run in this test; see the strict lane"
     },
     {
-      "arrival": "loop_body#9",
-      "arrival_step": 2145,
+      "arrival": "loop_body#8",
+      "arrival_step": 2095,
       "arrivals_by_boundary": {
-        "after_checkpoint": 2,
-        "before_checkpoint": 2,
-        "checkpoint": 2,
+        "after_checkpoint": 3,
+        "before_checkpoint": 4,
+        "checkpoint": 4,
         "final": 1,
-        "interior": 55
+        "interior": 50
       },
       "arrivals_observed": 62,
-      "checkpoint_interval": 29,
+      "checkpoint_interval": 16,
       "disagreements": 0,
       "field_comparisons": 836,
       "position": "just before",
       "strict_verify": "not run in this test; see the strict lane"
     },
     {
-      "arrival": "loop_body#8",
-      "arrival_step": 2098,
+      "arrival": "loop_body#11",
+      "arrival_step": 2236,
       "arrivals_by_boundary": {
         "after_checkpoint": 1,
         "before_checkpoint": 1,
+        "checkpoint": 1,
         "final": 1,
-        "interior": 59
+        "interior": 58
       },
       "arrivals_observed": 62,
-      "checkpoint_interval": 233,
+      "checkpoint_interval": 149,
       "disagreements": 0,
       "field_comparisons": 836,
       "position": "just after",

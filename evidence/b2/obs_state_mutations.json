@@ -19,142 +19,142 @@
     {
       "boundary": "interior",
       "caught_by": "table_comparison",
-      "damage": "low bit of the first byte of `obs_global` flipped in the replayed process's memory at step 1720",
-      "evidence": "engine moved to step 1720; table 7 / shown 6 (both routes, no other field differs)",
+      "damage": "low bit of the first byte of `obs_global` flipped in the replayed process's memory at step 1717",
+      "evidence": "engine moved to step 1717; table 7 / shown 6 (both routes, no other field differs)",
       "field": "var:obs_global",
       "hit": 1,
       "place": "heap_ready",
-      "step": 1720
+      "step": 1717
     },
     {
       "boundary": "interior",
       "caught_by": "table_comparison",
-      "damage": "low bit of the first byte of `obs_local` flipped in the replayed process's memory at step 1720",
-      "evidence": "engine moved to step 1720; table 3 / shown 2 (both routes, no other field differs)",
+      "damage": "low bit of the first byte of `obs_local` flipped in the replayed process's memory at step 1717",
+      "evidence": "engine moved to step 1717; table 3 / shown 2 (both routes, no other field differs)",
       "field": "var:obs_local",
       "hit": 1,
       "place": "heap_ready",
-      "step": 1720
+      "step": 1717
     },
     {
       "boundary": "interior",
       "caught_by": "table_comparison",
-      "damage": "low bit of the first byte of `obs_marker` flipped in the replayed process's memory at step 1720",
-      "evidence": "engine moved to step 1720; table 1 / shown 0 (both routes, no other field differs)",
+      "damage": "low bit of the first byte of `obs_marker` flipped in the replayed process's memory at step 1717",
+      "evidence": "engine moved to step 1717; table 1 / shown 0 (both routes, no other field differs)",
       "field": "var:obs_marker",
       "hit": 1,
       "place": "heap_ready",
-      "step": 1720
+      "step": 1717
     },
     {
-      "boundary": "interior",
+      "boundary": "checkpoint",
       "caught_by": "table_comparison",
-      "damage": "low bit of the first byte of `node->acc` flipped in the replayed process's memory at step 1731",
-      "evidence": "engine moved to step 1731; table 4096 / shown 4097 (both routes, no other field differs)",
+      "damage": "low bit of the first byte of `node->acc` flipped in the replayed process's memory at step 1728",
+      "evidence": "engine moved to step 1728; table 4096 / shown 4097 (both routes, no other field differs)",
       "field": "var:node->acc",
       "hit": 1,
       "place": "global_updated",
-      "step": 1731
+      "step": 1728
     },
     {
-      "boundary": "interior",
+      "boundary": "checkpoint",
       "caught_by": "table_comparison",
-      "damage": "low bit of the first byte of `node->delta` flipped in the replayed process's memory at step 1731",
-      "evidence": "engine moved to step 1731; table -5 / shown -6 (both routes, no other field differs)",
+      "damage": "low bit of the first byte of `node->delta` flipped in the replayed process's memory at step 1728",
+      "evidence": "engine moved to step 1728; table -5 / shown -6 (both routes, no other field differs)",
       "field": "var:node->delta",
       "hit": 1,
       "place": "global_updated",
-      "step": 1731
+      "step": 1728
     },
     {
-      "boundary": "interior",
+      "boundary": "checkpoint",
       "caught_by": "table_comparison",
-      "damage": "low bit of the first byte of `node->id` flipped in the replayed process's memory at step 1731",
-      "evidence": "engine moved to step 1731; table 1 / shown 0 (both routes, no other field differs)",
+      "damage": "low bit of the first byte of `node->id` flipped in the replayed process's memory at step 1728",
+      "evidence": "engine moved to step 1728; table 1 / shown 0 (both routes, no other field differs)",
       "field": "var:node->id",
       "hit": 1,
       "place": "global_updated",
-      "step": 1731
+      "step": 1728
     },
     {
       "boundary": "interior",
       "caught_by": "table_comparison",
-      "damage": "low bit of the first byte of `i` flipped in the replayed process's memory at step 1816",
-      "evidence": "engine moved to step 1816; table 1 / shown 0 (both routes, no other field differs)",
+      "damage": "low bit of the first byte of `i` flipped in the replayed process's memory at step 1813",
+      "evidence": "engine moved to step 1813; table 1 / shown 0 (both routes, no other field differs)",
       "field": "var:i",
       "hit": 2,
       "place": "loop_body",
-      "step": 1816
+      "step": 1813
     },
     {
       "boundary": "interior",
       "caught_by": "engine_publish_check",
-      "damage": "low bit of x10 flipped in the replayed process as it arrives at step 4064",
-      "evidence": "move to step 4064 refused: replay diverged at step 4064: x10 is 0x4, the recording has 0x5",
+      "damage": "low bit of x10 flipped in the replayed process as it arrives at step 4061",
+      "evidence": "move to step 4061 refused: replay diverged at step 4061: x10 is 0x4, the recording has 0x5",
       "field": "reg:x10",
       "hit": 1,
       "place": "obs_probe_z",
-      "step": 4064
+      "step": 4061
     },
     {
       "boundary": "interior",
       "caught_by": "engine_publish_check",
-      "damage": "low bit of x9 flipped in the replayed process as it arrives at step 4064",
-      "evidence": "move to step 4064 refused: replay diverged at step 4064: x9 is 0x4, the recording has 0x5",
+      "damage": "low bit of x9 flipped in the replayed process as it arrives at step 4061",
+      "evidence": "move to step 4061 refused: replay diverged at step 4061: x9 is 0x4, the recording has 0x5",
       "field": "reg:x9",
       "hit": 1,
       "place": "obs_probe_z",
-      "step": 4064
+      "step": 4061
     },
     {
       "boundary": "interior",
       "caught_by": "engine_publish_check",
-      "damage": "low bit of x9 (an operand of the flag-setting instruction that ends at `obs_probe_z`) flipped in the replayed process at step 4063, and restored at step 4064, so only the flags it computed are wrong",
-      "evidence": "move to step 4064 refused: replay diverged at step 4064: nzcv is 0x80000000, the recording has 0x60000000",
+      "damage": "low bit of x9 (an operand of the flag-setting instruction that ends at `obs_probe_z`) flipped in the replayed process at step 4060, and restored at step 4061, so only the flags it computed are wrong",
+      "evidence": "move to step 4061 refused: replay diverged at step 4061: nzcv is 0x80000000, the recording has 0x60000000",
       "field": "flag:n",
       "hit": 1,
       "place": "obs_probe_z",
-      "step": 4064
+      "step": 4061
     },
     {
       "boundary": "interior",
       "caught_by": "engine_publish_check",
-      "damage": "low bit of x9 (an operand of the flag-setting instruction that ends at `obs_probe_z`) flipped in the replayed process at step 4063, and restored at step 4064, so only the flags it computed are wrong",
-      "evidence": "move to step 4064 refused: replay diverged at step 4064: nzcv is 0x80000000, the recording has 0x60000000",
+      "damage": "low bit of x9 (an operand of the flag-setting instruction that ends at `obs_probe_z`) flipped in the replayed process at step 4060, and restored at step 4061, so only the flags it computed are wrong",
+      "evidence": "move to step 4061 refused: replay diverged at step 4061: nzcv is 0x80000000, the recording has 0x60000000",
       "field": "flag:z",
       "hit": 1,
       "place": "obs_probe_z",
-      "step": 4064
+      "step": 4061
     },
     {
       "boundary": "interior",
       "caught_by": "engine_publish_check",
-      "damage": "low bit of x9 (an operand of the flag-setting instruction that ends at `obs_probe_z`) flipped in the replayed process at step 4063, and restored at step 4064, so only the flags it computed are wrong",
-      "evidence": "move to step 4064 refused: replay diverged at step 4064: nzcv is 0x80000000, the recording has 0x60000000",
+      "damage": "low bit of x9 (an operand of the flag-setting instruction that ends at `obs_probe_z`) flipped in the replayed process at step 4060, and restored at step 4061, so only the flags it computed are wrong",
+      "evidence": "move to step 4061 refused: replay diverged at step 4061: nzcv is 0x80000000, the recording has 0x60000000",
       "field": "flag:c",
       "hit": 1,
       "place": "obs_probe_z",
-      "step": 4064
+      "step": 4061
     },
     {
-      "boundary": "interior",
+      "boundary": "before_checkpoint",
       "caught_by": "engine_publish_check",
-      "damage": "low bit of x10 (an operand of the flag-setting instruction that ends at `obs_probe_v`) flipped in the replayed process at step 4097, and restored at step 4098, so only the flags it computed are wrong",
-      "evidence": "move to step 4098 refused: replay diverged at step 4098: nzcv is 0x0, the recording has 0x90000000",
+      "damage": "low bit of x10 (an operand of the flag-setting instruction that ends at `obs_probe_v`) flipped in the replayed process at step 4094, and restored at step 4095, so only the flags it computed are wrong",
+      "evidence": "move to step 4095 refused: replay diverged at step 4095: nzcv is 0x0, the recording has 0x90000000",
       "field": "flag:v",
       "hit": 1,
       "place": "obs_probe_v",
-      "step": 4098
+      "step": 4095
     },
     {
-      "boundary": "interior",
+      "boundary": "before_checkpoint",
       "caught_by": "engine_publish_check",
-      "damage": "low bit of x11 flipped in the replayed process as it arrives at step 4098",
-      "evidence": "move to step 4098 refused: replay diverged at step 4098: x11 is 0x8000000000000001, the recording has 0x8000000000000000",
+      "damage": "low bit of x11 flipped in the replayed process as it arrives at step 4095",
+      "evidence": "move to step 4095 refused: replay diverged at step 4095: x11 is 0x8000000000000001, the recording has 0x8000000000000000",
       "field": "reg:x11",
       "hit": 1,
       "place": "obs_probe_v",
-      "step": 4098
+      "step": 4095
     }
   ],
   "test": "b2_obs_state_engine::real_damage_to_each_observed_field_is_caught"

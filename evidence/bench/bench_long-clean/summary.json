@@ -6,7 +6,7 @@
   "error": null,
   "engine": "chronos-record",
   "command_line": [
-    "/home/user/wt/track-b/target/aarch64-unknown-linux-gnu/release/chronos-bench",
+    "/home/user/wt/engine/target/aarch64-unknown-linux-gnu/release/chronos-bench",
     "--fixture",
     "long",
     "--iterations",
@@ -22,7 +22,7 @@
     "--environment",
     "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
   ],
-  "started_unix_s": 1798173722,
+  "started_unix_s": 1798183530,
   "budgets": {
     "seed": 1,
     "iterations": 2,
@@ -34,8 +34,8 @@
   },
   "fixture": {
     "name": "bench_long",
-    "source": "/home/user/wt/track-b/examples/bench_long.c",
-    "binary": "/home/user/wt/track-b/examples/build/bench_long",
+    "source": "/home/user/wt/engine/examples/bench_long.c",
+    "binary": "/home/user/wt/engine/examples/build/bench_long",
     "end_line": 42,
     "dense_line": 34,
     "dense_hits": 16384,
@@ -61,8 +61,8 @@
     },
     "measured_on": "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
     "declared_environment": "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware",
-    "git_commit": "4f1f072ec008c87d94db134537ddb92409169d87",
-    "git_dirty": false
+    "git_commit": "8dee665907e36cd63f3b91cd4a61859735d06c2b",
+    "git_dirty": true
   },
   "samples_file": "samples.csv",
   "sample_count": 132,
@@ -97,65 +97,65 @@
     "debugger_peak_rss": {
       "unit": "kB",
       "count": 2,
-      "min": 79028,
-      "p50": 79028,
-      "p95": 83940,
-      "max": 83940,
-      "mean": 81484.0
+      "min": 79024,
+      "p50": 79024,
+      "p95": 83932,
+      "max": 83932,
+      "mean": 81478.0
     },
     "record_throughput": {
       "unit": "steps_per_s",
       "count": 2,
-      "min": 728,
-      "p50": 728,
-      "p95": 801,
-      "max": 801,
-      "mean": 764.5
+      "min": 683,
+      "p50": 683,
+      "p95": 689,
+      "max": 689,
+      "mean": 686.0
     },
     "record_wall": {
       "unit": "ns",
       "count": 2,
-      "min": 408845772256,
-      "p50": 408845772256,
-      "p95": 450109840160,
-      "max": 450109840160,
-      "mean": 429477806208.0
+      "min": 475614365280,
+      "p50": 475614365280,
+      "p95": 479678042048,
+      "max": 479678042048,
+      "mean": 477646203664.0
     },
     "reverse_continue_dense": {
       "unit": "ns",
       "count": 32,
-      "min": 27909744,
-      "p50": 284024704,
-      "p95": 519270576,
-      "max": 590065248,
-      "mean": 294624504.0
+      "min": 24457248,
+      "p50": 396892496,
+      "p95": 590404112,
+      "max": 592893440,
+      "mean": 387648132.0
     },
     "reverse_continue_sparse": {
       "unit": "ns",
       "count": 16,
-      "min": 36832768,
-      "p50": 51369392,
-      "p95": 74878400,
-      "max": 74878400,
-      "mean": 52564150.0
+      "min": 30716544,
+      "p50": 54634960,
+      "p95": 76251776,
+      "max": 76251776,
+      "mean": 55596720.0
     },
     "reverse_continue_sparse_no_hit": {
       "unit": "ns",
       "count": 2,
-      "min": 8214144,
-      "p50": 8214144,
-      "p95": 8250080,
-      "max": 8250080,
-      "mean": 8232112.0
+      "min": 10039408,
+      "p50": 10039408,
+      "p95": 10370688,
+      "max": 10370688,
+      "mean": 10205048.0
     },
     "seek": {
       "unit": "ns",
       "count": 64,
-      "min": 22899824,
-      "p50": 254513216,
-      "p95": 494164976,
-      "max": 548146576,
-      "mean": 256943573.0
+      "min": 21059632,
+      "p50": 281037344,
+      "p95": 592993648,
+      "max": 661995920,
+      "mean": 286844686.5
     },
     "steps_after_last_checkpoint": {
       "unit": "steps",
@@ -205,6 +205,7 @@
     "Percentiles are nearest-rank over the raw samples in samples.csv.",
     "Run mode: clean with 1 recorder(s) at once.",
     "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
-    "Declared environment: QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
+    "Declared environment: QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware",
+    "The working tree had uncommitted changes."
   ]
 }

@@ -1,7 +1,7 @@
 # Run on the x86_64 host; the benchmark itself executes inside the emulated AArch64 guest.
 # Guest: QEMU virt, CPU model max (software emulation, TCG, no KVM), 4 cores, 6 GB, Ubuntu 24.04, kernel 6.8.0-155-generic.
 # These timings are those of an emulator, not of ARM64 hardware.
-REPO=/home/user/wt/track-b VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chronos-bench \
+REPO=/home/user/wt/engine VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chronos-bench \
   --fixture short --mode stress --concurrency 4 --iterations 5 \
   --out-dir evidence/bench/bench_short-stress \
   --environment "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
@@ -11,5 +11,7 @@ REPO=/home/user/wt/track-b VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chr
 
 # Stress mode: the measured recorder plus three more chronos-bench processes that record the same
 # fixture in a loop (with the engine's default checkpoint interval) until the measurement ends.
-# Guest load: taken right after the long stress run; guest otherwise idle.
-# The guest is shared with one other user, whose unlocked runs are not excluded by the lock.
+# Guest load: before 07:23:09 load average 0.75, 1.27, 1.47; after 07:23:55 load average 1.60, 1.43, 1.52.
+# VM_LOCK=1 held the guest lock; nothing else was running in the guest. Whole run: 47 s wall.
+# summary.json says the working tree had uncommitted changes: those were the result files of the
+# benchmark runs before this one, written under evidence/bench/. The code was as committed.

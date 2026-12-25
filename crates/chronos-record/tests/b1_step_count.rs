@@ -9,16 +9,14 @@
 //! - the number of steps, and the program counter at each, do not depend on
 //!   how often the engine takes a checkpoint.
 //!
-//! **Both currently fail for any recording that contains a system call**, and
-//! these tests are left failing on purpose as the record of that defect.
-//! The point after every `svc` is recorded twice with identical registers.
-//! That is what stepping over a system call looks like on arm64 (the kernel
-//! reports the system-call exit, then takes the step trap at the next
-//! instruction before it runs) when each of the two stops is counted as a
-//! step. If a checkpoint happens to be taken at the first of the two, the
-//! second never arrives, and the recording is one step shorter. Replay is consistent with either recording (the
-//! strict lane passes), but step numbers are not instruction counts and are
-//! not comparable between checkpoint settings.
+//! Both used to fail for any recording that contains a system call. Stepping
+//! over an `svc` on arm64 stops twice: the kernel reports the system-call
+//! return, and the step trap it leaves pending is taken at the next
+//! instruction before that instruction runs. Each stop was counted as a step,
+//! so the point after every `svc` was recorded twice; and a checkpoint taken
+//! at the first of the two cleared the pending trap, so the recording came out
+//! one step shorter. The engine now takes the pending trap as part of the
+//! `svc` step.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
@@ -136,8 +134,8 @@ fn repeated_points(rec: &Recorder) -> Vec<u64> {
         .collect()
 }
 
-/// Fails today: `obs_state` makes three system calls before its last named
-/// point, and each is followed by a repeated point.
+/// `obs_state` makes three system calls before its last named point; none may
+/// be followed by a repeated point.
 #[test]
 fn every_recorded_step_executes_an_instruction() {
     let rec = record("obs_state", "obs_state.c", obs_state_end_line(), 64);
@@ -154,8 +152,7 @@ fn every_recorded_step_executes_an_instruction() {
     );
 }
 
-/// Passes: with no system call in the recorded region every step is an
-/// instruction.
+/// With no system call in the recorded region every step is an instruction.
 #[test]
 fn a_recording_without_system_calls_has_no_repeated_points() {
     let rec = record("loop_counter", "loop_counter.c", 10, 64);
@@ -163,21 +160,34 @@ fn a_recording_without_system_calls_has_no_repeated_points() {
     assert_eq!(repeated_points(&rec), Vec::<u64>::new());
 }
 
-/// Fails today: with a checkpoint every 5 steps one lands right after the
-/// first system call, and the recording is shorter.
+/// With a checkpoint every 5 steps one lands right after the first system
+/// call, and with every 7 right after a later one.
 #[test]
 fn obs_state_records_the_same_at_every_checkpoint_interval() {
     same_recording_at_every_interval("obs_state", "obs_state.c", obs_state_end_line(), &[7, 5]);
 }
 
-/// Passes: no system call, so nothing for a checkpoint to disturb.
+/// No system call, so nothing for a checkpoint to disturb.
 #[test]
 fn loop_counter_records_the_same_at_every_checkpoint_interval() {
     same_recording_at_every_interval("loop_counter", "loop_counter.c", 10, &[16, 5, 1]);
 }
 
-/// Fails today, for the same reason as `obs_state`.
+/// A checkpoint every 2 steps lands right after a system call here too.
 #[test]
 fn use_after_free_records_the_same_at_every_checkpoint_interval() {
     same_recording_at_every_interval("use_after_free", "use_after_free.c", 25, &[2]);
+}
+
+/// The length of the recording, and the PC at every step, across the whole
+/// range of intervals (64 is the reference), down to a checkpoint at every
+/// step.
+#[test]
+fn obs_state_records_the_same_at_checkpoint_intervals_from_1_to_64() {
+    same_recording_at_every_interval(
+        "obs_state",
+        "obs_state.c",
+        obs_state_end_line(),
+        &[1, 2, 5, 7, 16, 64],
+    );
 }

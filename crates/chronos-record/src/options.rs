@@ -30,6 +30,12 @@ impl CancelToken {
         self.0.load(Ordering::SeqCst)
     }
 
+    /// Withdraw a cancellation that no operation has reported yet. A request
+    /// sent while nothing was running would otherwise stop the next operation.
+    pub fn reset(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
     /// Clear a pending cancellation, returning whether one was pending.
     pub(crate) fn take(&self) -> bool {
         self.0.swap(false, Ordering::SeqCst)
@@ -181,4 +187,22 @@ pub enum FaultPlan {
         /// The checkpoint's step.
         step: u64,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_withdraws_a_pending_cancellation() {
+        let token = CancelToken::new();
+        let other = token.clone();
+        other.cancel();
+        assert!(token.is_cancelled());
+        token.reset();
+        assert!(!other.is_cancelled());
+        assert!(!token.take());
+        token.reset(); // nothing pending: no effect
+        assert!(!token.is_cancelled());
+    }
 }

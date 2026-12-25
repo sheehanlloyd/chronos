@@ -14,14 +14,14 @@
     "fixtures": 9,
     "fixtures_passed": 9,
     "totals": {
-      "total_steps": 10055,
-      "checkpoints": 163,
-      "points_checked": 10064,
+      "total_steps": 10045,
+      "checkpoints": 162,
+      "points_checked": 10054,
       "start": 9,
       "checkpoint": 153,
-      "before_checkpoint": 154,
+      "before_checkpoint": 153,
       "after_checkpoint": 162,
-      "interior": 9577,
+      "interior": 9568,
       "final": 9,
       "mismatching_fields": 0,
       "acquisition_errors": 0,
@@ -60,7 +60,7 @@
   },
   "observation_lane": {
     "test": "tests/tests/b2_obs_state_engine.rs",
-    "recording_steps": 4160,
+    "recording_steps": 4157,
     "arrivals_observed": 62,
     "field_comparisons": 836,
     "comparisons_by_field": {
@@ -82,9 +82,9 @@
     "arrivals_by_boundary": {
       "after_checkpoint": 1,
       "before_checkpoint": 1,
-      "checkpoint": 1,
+      "checkpoint": 2,
       "final": 1,
-      "interior": 58
+      "interior": 57
     },
     "disagreements": 0,
     "engine_fault_mutations": {
@@ -99,15 +99,15 @@
     "passed": 12,
     "failed": 0,
     "not_wired": 0,
-    "total_steps": 57821,
+    "total_steps": 57807,
     "marks_checked": 41,
-    "verified_points": 57833,
+    "verified_points": 57819,
     "points_by_boundary": {
       "start": 12,
-      "checkpoint": 3608,
-      "before_checkpoint": 3608,
+      "checkpoint": 3607,
+      "before_checkpoint": 3607,
       "after_checkpoint": 3619,
-      "interior": 46974,
+      "interior": 46962,
       "final": 12
     },
     "mismatches_in_passing_cases": 0,
@@ -127,7 +127,7 @@
       11,
       12
     ],
-    "wall_seconds": 1875
+    "wall_seconds": 1409
   },
   "replay_lane_stress": {
     "files": [
@@ -136,20 +136,20 @@
       "stress-1200.json",
       "stress-1300.json"
     ],
-    "cases": 82,
-    "passed": 82,
+    "cases": 81,
+    "passed": 81,
     "failed": 0,
     "failed_seeds": [],
-    "total_steps": 395911,
-    "marks_checked": 333,
-    "verified_points": 395993,
+    "total_steps": 396086,
+    "marks_checked": 331,
+    "verified_points": 396167,
     "points_by_boundary": {
-      "start": 82,
-      "checkpoint": 24289,
-      "before_checkpoint": 24292,
-      "after_checkpoint": 24370,
-      "interior": 322878,
-      "final": 82
+      "start": 81,
+      "checkpoint": 24299,
+      "before_checkpoint": 24306,
+      "after_checkpoint": 24376,
+      "interior": 323024,
+      "final": 81
     },
     "mismatches_in_passing_cases": 0,
     "acquisition_errors_in_passing_cases": 0,
@@ -181,6 +181,7 @@
       1023,
       1024,
       1025,
+      1026,
       1100,
       1101,
       1102,
@@ -202,6 +203,7 @@
       1118,
       1119,
       1120,
+      1121,
       1200,
       1201,
       1202,
@@ -233,10 +235,7 @@
       1304,
       1305,
       1306,
-      1307,
-      1308,
-      1309,
-      1310
+      1307
     ]
   },
   "benchmarks": {

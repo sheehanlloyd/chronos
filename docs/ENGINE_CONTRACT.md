@@ -14,7 +14,8 @@ A recording is a sequence of execution points numbered `0..=total_steps()`.
 - **Step N** is the state after exactly N instructions have completed since
   step 0. One instruction is one hardware single-step that the kernel reports
   as completed. A system-call instruction (`svc`) is one step; the kernel runs
-  the call to completion inside it.
+  the call to completion inside it. The step count and the PC at every step do
+  not depend on where checkpoints are taken.
 - **Step `total_steps()`** is the final recorded point. How the recording ended
   is `recording_end()`:
   - `StopLocation` — execution reached the requested `file:line`. The final
@@ -237,13 +238,20 @@ on is every instruction single-stepped and classified.
 | Stop | Meaning | Action |
 |---|---|---|
 | `SIGTRAP`, `si_code` `TRAP_TRACE` | instruction completed | step counted |
-| `SIGTRAP`, `si_code` `SI_USER`, and the instruction was `svc` | system call returned | step counted |
+| `SIGTRAP`, `si_code` `SI_USER`, and the instruction was `svc` | system call returned | step counted, once (below) |
 | process exited | exit system call | recording ends with a terminal point; in replay, legal only as the recorded final step with the same status |
 | signal-delivery stop (any signal, including a crash such as `SIGSEGV`) | a signal is about to be delivered | `Unsupported { event: Signal(n) }` |
 | clone / fork / vfork event | thread or process created | `Unsupported { event: ProcessCreation }`; the new process is killed and reaped |
 | exec event | new program image | `Unsupported { event: Exec }` |
 | target's own `brk`, hardware breakpoint, syscall stop, other ptrace event, other `SIGTRAP` | not a completed instruction | `Unsupported` with the matching event |
 | killed by a signal from outside | process gone | `Unsupported { event: Killed(n) }` when recording, `Divergence` in replay |
+
+**A stepped `svc` stops twice, and is one step.** The kernel reports the
+return from the call (`SI_USER`) and leaves the step trap pending (`PSTATE.SS`
+clear); the next single-step takes that trap (`TRAP_TRACE`) before any
+instruction runs. Recording and replay take the pending trap as part of the
+`svc` step and require that it is a step trap and that the PC did not move;
+anything else is `Unsupported`.
 
 **The import check.** Before launching, the engine refuses
 (`RecordError::Refused`) a target whose dynamic imports include a name from two
@@ -256,7 +264,8 @@ and still behaves differently on replay is caught only if the difference reaches
 an observed register at a step the engine checks (the target of a seek, or every
 point under `verify`).
 
-Tests: `a2_unsupported.rs`, `m6_refusal.rs`.
+Tests: `a2_unsupported.rs`, `m6_refusal.rs`, `b1_step_count.rs` (one step per
+instruction at every checkpoint interval).
 
 ## 7. Budgets and limits
 
@@ -281,7 +290,7 @@ is a flag another thread can set. Recording and every replay loop check it
 before each instruction and return `Cancelled`. A cancelled recording leaves no
 session; a cancelled seek, step, continue or verification leaves the session at
 its previous position. The operation that reports the cancellation clears the
-flag.
+flag; `CancelToken::reset()` withdraws a request that no operation reported.
 
 **Process lifetime.** Every process the engine creates — the target, each
 checkpoint, each replay candidate — is a direct child of the debugger and is
@@ -331,7 +340,7 @@ more, and measurement does not support either claim for the observed state:
 
 - `a5_strict_replay.rs::soak`, strict, stride 1, boundaries included, four
   threads each recording and verifying at the same time, five rounds:
-  58,860 points checked across `loop_counter`, `recursion`, `counter_read` and
+  58,800 points checked across `loop_counter`, `recursion`, `counter_read` and
   `use_after_free` (880 of them at checkpoint steps, 880 just before and
   960 just after one), 0 mismatches, 0 acquisition errors.
 - The same strict check run against the engine as it was before this contract
@@ -373,10 +382,19 @@ process.
 
 `Recorder::inject_fault(FaultPlan)`, `clear_faults()` and
 `RecordOptions::faults` are hidden from the documentation and exist for tests.
-`FaultPlan` can kill the replay process at a replay step, make a replay step
-report a signal stop, flip bits of a register in the replay process itself after
-a replay step (real damage that carries forward), fail the state read at a
-point, flip bits of a register in the state observed at a point without touching
-the process (for the first M acquisitions or always), and fail
-a checkpoint (while recording, or when cloning from it later). An acquisition is
+`FaultPlan` can:
+
+- `KillReplayAt`: kill the replay process at a replay step;
+- `InterruptReplayAt`: make a replay step report a signal stop;
+- `CorruptReplayAt`: flip bits of a register in the replay process itself after
+  a replay step (real damage that carries forward);
+- `CorruptMemoryAt`: flip bits of a byte in the memory of a replay process that
+  reaches a point. Memory is not observed, so the seek still succeeds;
+- `FailReadAt`: fail the state read at a point;
+- `PerturbRegister`: flip bits of a register in the state observed at a point
+  without touching the process (for the first M acquisitions or always);
+- `FailCheckpointAt`: fail a checkpoint (while recording, or when cloning from
+  it later).
+
+ An acquisition is
 one state read by a seek, by `observe`, or by one verification attempt.

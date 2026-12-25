@@ -6,7 +6,7 @@
   "error": null,
   "engine": "chronos-record",
   "command_line": [
-    "/home/user/wt/track-b/target/aarch64-unknown-linux-gnu/release/chronos-bench",
+    "/home/user/wt/engine/target/aarch64-unknown-linux-gnu/release/chronos-bench",
     "--fixture",
     "short",
     "--iterations",
@@ -16,7 +16,7 @@
     "--environment",
     "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
   ],
-  "started_unix_s": 1798173653,
+  "started_unix_s": 1798183345,
   "budgets": {
     "seed": 1,
     "iterations": 5,
@@ -28,8 +28,8 @@
   },
   "fixture": {
     "name": "bench_short",
-    "source": "/home/user/wt/track-b/examples/bench_short.c",
-    "binary": "/home/user/wt/track-b/examples/build/bench_short",
+    "source": "/home/user/wt/engine/examples/bench_short.c",
+    "binary": "/home/user/wt/engine/examples/build/bench_short",
     "end_line": 34,
     "dense_line": 28,
     "dense_hits": 16,
@@ -55,7 +55,7 @@
     },
     "measured_on": "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
     "declared_environment": "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware",
-    "git_commit": "3a477ef24e773d51836cf4d1dc2f02fba04ba75d",
+    "git_commit": "8dee665907e36cd63f3b91cd4a61859735d06c2b",
     "git_dirty": false
   },
   "samples_file": "samples.csv",
@@ -91,74 +91,74 @@
     "debugger_peak_rss": {
       "unit": "kB",
       "count": 5,
-      "min": 3232,
-      "p50": 3268,
-      "p95": 3308,
-      "max": 3308,
-      "mean": 3273.6
+      "min": 3220,
+      "p50": 3256,
+      "p95": 3272,
+      "max": 3272,
+      "mean": 3248.8
     },
     "record_throughput": {
       "unit": "steps_per_s",
       "count": 5,
-      "min": 296,
-      "p50": 408,
-      "p95": 495,
-      "max": 495,
-      "mean": 406.6
+      "min": 465,
+      "p50": 538,
+      "p95": 573,
+      "max": 573,
+      "mean": 529.8
     },
     "record_wall": {
       "unit": "ns",
       "count": 5,
-      "min": 464284464,
-      "p50": 562523456,
-      "p95": 775088144,
-      "max": 775088144,
-      "mean": 582951968.0
+      "min": 401037680,
+      "p50": 427110608,
+      "p95": 494590576,
+      "max": 494590576,
+      "mean": 435929766.4
     },
     "reverse_continue_dense": {
       "unit": "ns",
       "count": 80,
-      "min": 9337136,
-      "p50": 49510928,
-      "p95": 94674256,
-      "max": 135598912,
-      "mean": 52138892.8
+      "min": 5888976,
+      "p50": 36586304,
+      "p95": 66995616,
+      "max": 78277680,
+      "mean": 36701057.4
     },
     "reverse_continue_dense_no_hit": {
       "unit": "ns",
       "count": 5,
-      "min": 8771408,
-      "p50": 11934816,
-      "p95": 22407120,
-      "max": 22407120,
-      "mean": 13464012.8
+      "min": 5742768,
+      "p50": 7398896,
+      "p95": 9634800,
+      "max": 9634800,
+      "mean": 7813648.0
     },
     "reverse_continue_sparse": {
       "unit": "ns",
       "count": 5,
-      "min": 43642880,
-      "p50": 47948400,
-      "p95": 61197712,
-      "max": 61197712,
-      "mean": 49766348.8
+      "min": 27552896,
+      "p50": 34290848,
+      "p95": 43685136,
+      "max": 43685136,
+      "mean": 34994876.8
     },
     "reverse_continue_sparse_no_hit": {
       "unit": "ns",
       "count": 5,
-      "min": 8240096,
-      "p50": 11668560,
-      "p95": 17077584,
-      "max": 17077584,
-      "mean": 12698195.2
+      "min": 7285136,
+      "p50": 8656224,
+      "p95": 9556304,
+      "max": 9556304,
+      "mean": 8633395.2
     },
     "seek": {
       "unit": "ns",
       "count": 320,
-      "min": 8966880,
-      "p50": 55869520,
-      "p95": 129094496,
-      "max": 204966272,
-      "mean": 62939200.9
+      "min": 6301504,
+      "p50": 38850176,
+      "p95": 67442656,
+      "max": 76401184,
+      "mean": 38894144.9
     },
     "steps_after_last_checkpoint": {
       "unit": "steps",

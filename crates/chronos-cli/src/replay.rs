@@ -157,6 +157,9 @@ fn dispatch(session: &mut Session, line: &str) -> Result<()> {
         }
         "registers" | "regs" => println!("{}", format_registers(&session.registers()?)),
         "where" | "w" => print_where(session),
+        // A strict check of a sample of the recording: every 7th point, plus
+        // the first and last point and each checkpoint step with its two
+        // neighbours. Each point is rebuilt once; nothing is retried.
         "fidelity" => match session.recorder_mut().verify_fidelity(7)? {
             None => println!("replay fidelity verified: every sampled point matches"),
             Some(step) => println!("DIVERGENCE at execution point {step}"),

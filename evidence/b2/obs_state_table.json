@@ -2,9 +2,9 @@
   "arrivals_by_boundary": {
     "after_checkpoint": 1,
     "before_checkpoint": 1,
-    "checkpoint": 1,
+    "checkpoint": 2,
     "final": 1,
-    "interior": 58
+    "interior": 57
   },
   "arrivals_observed": 62,
   "comparisons_by_field": {
@@ -41,18 +41,18 @@
     "acquisition_errors": [],
     "by_boundary": {
       "after_checkpoint": 65,
-      "before_checkpoint": 65,
+      "before_checkpoint": 64,
       "checkpoint": 64,
       "final": 1,
-      "interior": 3965,
+      "interior": 3963,
       "start": 1
     },
     "failed_points": [],
     "mismatches": [],
     "mode": "strict",
-    "points_checked": 4161,
+    "points_checked": 4158,
     "retries": 0
   },
   "test": "b2_obs_state_engine::recording_matches_the_table_at_every_named_point",
-  "total_steps": 4160
+  "total_steps": 4157
 }

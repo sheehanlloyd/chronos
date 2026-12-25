@@ -137,7 +137,8 @@ enum StepKind {
 /// (`TRAP_TRACE`), or — only when the stepped instruction was an `svc` — the
 /// `SI_USER` trap raised on return from the system call. A system call is
 /// therefore one step: the kernel runs it to completion inside the step. Its
-/// effects are not recorded; replay re-executes it.
+/// effects are not recorded; replay re-executes it. The step over an `svc` is
+/// finished by [`finish_svc_step`].
 fn judge_step(stop: StopReason, stepped_svc: bool) -> StepKind {
     match stop {
         StopReason::SingleStep => StepKind::Completed,
@@ -187,6 +188,64 @@ fn judge_step(stop: StopReason, stepped_svc: bool) -> StepKind {
             "The step did not end as a completed instruction.",
         ),
     }
+}
+
+/// The software-step bit of `PSTATE` as ptrace shows it. While a process is
+/// being single-stepped, set means "the next instruction runs and then traps"
+/// and clear means "a step trap is pending and is taken before anything runs".
+const PSTATE_SS: u64 = 1 << 21;
+
+/// A process the engine single-steps: the recorded target or a replay
+/// candidate.
+trait Stepped {
+    fn step_once(&mut self) -> Result<StopReason>;
+    fn current_regs(&self) -> Result<UserRegs>;
+}
+
+impl Stepped for Inferior {
+    fn step_once(&mut self) -> Result<StopReason> {
+        Ok(self.raw_step()?)
+    }
+    fn current_regs(&self) -> Result<UserRegs> {
+        Ok(self.registers()?)
+    }
+}
+
+impl Stepped for Tracee {
+    fn step_once(&mut self) -> Result<StopReason> {
+        Ok(step_tracee(self)?)
+    }
+    fn current_regs(&self) -> Result<UserRegs> {
+        Ok(self.get_regs()?)
+    }
+}
+
+/// Finish a step over an `svc` that [`judge_step`] accepted, so that the
+/// process is left exactly as after any other completed instruction.
+///
+/// The kernel reports the step over a system call from its system-call exit
+/// path, and the hardware step state is left with the step trap still pending
+/// (`PSTATE.SS` clear). Asked to step again, the process takes that trap at once
+/// (`TRAP_TRACE`) without running an instruction. Counting that stop gave every
+/// system call two steps, the second identical to the first; and because
+/// writing the registers re-arms the step, a checkpoint taken at the first made
+/// the second disappear. So the pending trap is taken here, inside the step
+/// that the `svc` is, and checked: it has to be a step trap and the program
+/// counter must not have moved.
+fn finish_svc_step(target: &mut impl Stepped) -> Result<StepKind> {
+    let before = target.current_regs()?;
+    if before.pstate & PSTATE_SS != 0 {
+        // Nothing pending: the next step runs the next instruction.
+        return Ok(StepKind::Completed);
+    }
+    let stop = target.step_once()?;
+    Ok(match judge_step(stop, false) {
+        StepKind::Completed if target.current_regs()?.pc != before.pc => StepKind::Rejected(
+            UnsupportedEvent::UnknownTrap(SI_USER),
+            "An instruction ran where the step trap left pending by a system call was expected.",
+        ),
+        other => other,
+    })
 }
 
 /// A recorded checkpoint: a stopped cloned process at a known execution point.
@@ -479,7 +538,12 @@ fn replay_step(tracee: &mut Tracee, g: u64, tape: &Tape, faults: &Faults) -> Res
     } else {
         None
     };
-    match judge_step(stop, tape.svc_steps.contains(&g)) {
+    let stepped_svc = tape.svc_steps.contains(&g);
+    let kind = match judge_step(stop, stepped_svc) {
+        StepKind::Completed if stepped_svc => finish_svc_step(tracee)?,
+        kind => kind,
+    };
+    match kind {
         StepKind::Completed => {
             if let Some(code) = recorded_exit {
                 return Err(RecordError::Divergence {
@@ -705,7 +769,11 @@ impl Recorder {
             let word = self.read_word(pc)?;
             let step = cur + 1;
             let stop = self.inf.raw_step()?;
-            match judge_step(stop, is_svc(word)) {
+            let kind = match judge_step(stop, is_svc(word)) {
+                StepKind::Completed if is_svc(word) => finish_svc_step(&mut self.inf)?,
+                kind => kind,
+            };
+            match kind {
                 StepKind::Completed => {}
                 StepKind::Exited(code) => {
                     cur = step;
@@ -1722,6 +1790,92 @@ mod tests {
             judge_step(S::Terminated { signal: 9 }, false),
             StepKind::Rejected(UnsupportedEvent::Killed(9), _)
         ));
+    }
+
+    /// A stand-in process: `pending` says whether a step trap is pending, and
+    /// each step either takes it or runs an instruction (PC + 4).
+    struct FakeProcess {
+        pc: u64,
+        pending: bool,
+        next_stop: Option<StopReason>,
+        steps: u32,
+    }
+
+    impl Stepped for FakeProcess {
+        fn step_once(&mut self) -> Result<StopReason> {
+            self.steps += 1;
+            if let Some(stop) = self.next_stop.take() {
+                return Ok(stop);
+            }
+            if self.pending {
+                self.pending = false;
+            } else {
+                self.pc += 4;
+            }
+            Ok(StopReason::SingleStep)
+        }
+        fn current_regs(&self) -> Result<UserRegs> {
+            Ok(UserRegs {
+                pc: self.pc,
+                pstate: if self.pending { 0 } else { PSTATE_SS },
+                ..UserRegs::default()
+            })
+        }
+    }
+
+    #[test]
+    fn a_system_call_step_takes_the_pending_step_trap() {
+        let fake = |pending, next_stop| FakeProcess {
+            pc: 0x1000,
+            pending,
+            next_stop,
+            steps: 0,
+        };
+        // Pending: one more stop is taken, and nothing runs.
+        let mut p = fake(true, None);
+        assert!(matches!(finish_svc_step(&mut p), Ok(StepKind::Completed)));
+        assert_eq!((p.steps, p.pc, p.pending), (1, 0x1000, false));
+        // Not pending: the process is left alone.
+        let mut p = fake(false, None);
+        assert!(matches!(finish_svc_step(&mut p), Ok(StepKind::Completed)));
+        assert_eq!((p.steps, p.pc), (0, 0x1000));
+        // A signal arriving instead of the trap is not a completed step.
+        let mut p = fake(true, Some(StopReason::Signal { signal: 10 }));
+        assert!(matches!(
+            finish_svc_step(&mut p),
+            Ok(StepKind::Rejected(UnsupportedEvent::Signal(10), _))
+        ));
+        // Neither is a second system-call trap.
+        let mut p = fake(true, Some(StopReason::UnknownTrap { si_code: SI_USER }));
+        assert!(matches!(
+            finish_svc_step(&mut p),
+            Ok(StepKind::Rejected(UnsupportedEvent::UnknownTrap(0), _))
+        ));
+        // If the stop ran an instruction, the step is refused, not miscounted.
+        let mut p = fake(true, None);
+        p.pending = false;
+        let mut lying = LyingRegs(p);
+        assert!(matches!(
+            finish_svc_step(&mut lying),
+            Ok(StepKind::Rejected(UnsupportedEvent::UnknownTrap(0), _))
+        ));
+    }
+
+    /// Reports a pending trap at the first read although the next step runs an
+    /// instruction.
+    struct LyingRegs(FakeProcess);
+
+    impl Stepped for LyingRegs {
+        fn step_once(&mut self) -> Result<StopReason> {
+            self.0.step_once()
+        }
+        fn current_regs(&self) -> Result<UserRegs> {
+            let mut regs = self.0.current_regs()?;
+            if self.0.steps == 0 {
+                regs.pstate = 0;
+            }
+            Ok(regs)
+        }
     }
 
     #[test]
