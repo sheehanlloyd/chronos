@@ -1,7 +1,7 @@
 //! Launch a real target, read the full AArch64 register file at the
 //! entry stop, assert the PC lies inside an executable mapping, and run to exit.
 //! Also: the process group a target is launched in, and what a checkpoint does
-//! with a signal from outside.
+//! with a signal from outside and with a snapshot whose pid it could not read.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
@@ -230,5 +230,26 @@ fn a_signal_from_outside_during_a_checkpoint_is_discarded_or_reported() {
     let second = Tracee::from_stopped(tracee.checkpoint(StraySignal::Report).unwrap(), true);
 
     drop((tracee, snapshot, second));
+    assert_eq!(children(), Vec::<i32>::new());
+}
+
+#[test]
+fn a_snapshot_whose_pid_cannot_be_read_is_killed_and_reaped() {
+    let _guard = serial();
+    let bin = example("hello");
+    let mut tracee = Tracee::launch(bin.to_str().unwrap(), &[]).expect("launch");
+    let before = program_regs(&tracee);
+
+    chronos_ptrace::checkpoint::fail_next_event_msg();
+    let failed = tracee.checkpoint(StraySignal::Discard);
+    assert!(failed.is_err(), "the checkpoint must fail, got {failed:?}");
+    // The clone ran, so a child existed; it is gone, zombie included.
+    assert_eq!(children(), vec![tracee.pid().as_raw()]);
+    assert_eq!(program_regs(&tracee), before);
+
+    // The process is still usable.
+    let snapshot = Tracee::from_stopped(tracee.checkpoint(StraySignal::Discard).unwrap(), true);
+    assert_eq!(program_regs(&snapshot), before);
+    drop((tracee, snapshot));
     assert_eq!(children(), Vec::<i32>::new());
 }

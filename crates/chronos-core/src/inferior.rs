@@ -638,13 +638,17 @@ impl Inferior {
     /// left behind.
     pub fn fork_checkpoint(&mut self) -> Result<Tracee> {
         self.remove_breakpoints_from_memory()?;
-        let result = self.tracee.checkpoint(StraySignal::Report);
+        // Owned from the moment it exists, so an error below kills and reaps it.
+        let child = self
+            .tracee
+            .checkpoint(StraySignal::Report)
+            .map(|pid| Tracee::from_stopped(pid, true));
         // Reinsert regardless of the checkpoint outcome so the live process is
         // always left consistent.
         let reinsert = self.reinsert_breakpoints();
-        let child = result?;
+        let child = child?;
         reinsert?;
-        Ok(Tracee::from_stopped(child, true))
+        Ok(child)
     }
 
     /// Replace the live tracee with another (e.g. a re-forked checkpoint during

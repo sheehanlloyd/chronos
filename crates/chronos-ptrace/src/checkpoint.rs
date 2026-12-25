@@ -17,6 +17,7 @@ use crate::error::{PtraceError, Result};
 use crate::wait::{PtraceEvent, WaitOutcome};
 use crate::Tracee;
 use chronos_arch::{InstructionWord, Pid, UserRegs, VirtAddr, SVC_WORD};
+use std::cell::Cell;
 
 /// `SYS_clone` on AArch64.
 const SYS_CLONE: u64 = 220;
@@ -54,6 +55,18 @@ pub enum StraySignal {
     /// [`PtraceError::SignalDuringInjection`]. For a target whose signals the
     /// caller has to account for.
     Report,
+}
+
+thread_local! {
+    static FAIL_NEXT_EVENT_MSG: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Make the next read of a clone event's message on this thread fail, as if the
+/// kernel had refused it. Test-only: it lets a test check that a snapshot whose
+/// pid could not be read is still killed and reaped.
+#[doc(hidden)]
+pub fn fail_next_event_msg() {
+    FAIL_NEXT_EVENT_MSG.with(|f| f.set(true));
 }
 
 impl Tracee {
@@ -166,6 +179,9 @@ impl Tracee {
     /// PC still on the `SVC`, which is what the kernel reports when a signal
     /// arrived just as the system call was entered and made it restart. Any
     /// other stop means the injection did not run cleanly and is an error.
+    ///
+    /// `child` is set as soon as the new process is known, also when this
+    /// returns an error, so the caller can kill it.
     fn step_injected_svc(
         &mut self,
         svc_pc: u64,
@@ -173,6 +189,8 @@ impl Tracee {
         on_signal: StraySignal,
         child: &mut Option<Pid>,
     ) -> Result<UserRegs> {
+        // Set when a clone happened but its event message could not be read.
+        let mut unread_child: Option<PtraceError> = None;
         let mut extra_stops = 0;
         self.single_step(0)?;
         loop {
@@ -182,15 +200,33 @@ impl Tracee {
             match res.outcome {
                 WaitOutcome::PtraceEvent {
                     event: PtraceEvent::Fork | PtraceEvent::Vfork | PtraceEvent::Clone,
-                } if expect_fork && child.is_none() => {
-                    *child = Some(Pid(self.event_msg()? as i32));
+                } if expect_fork && child.is_none() && unread_child.is_none() => {
+                    let msg = if FAIL_NEXT_EVENT_MSG.with(|f| f.replace(false)) {
+                        Err(self.inject_error("PTRACE_GETEVENTMSG", "injected fault"))
+                    } else {
+                        self.event_msg()
+                    };
+                    match msg {
+                        Ok(pid) => *child = Some(Pid(pid as i32)),
+                        // The child exists all the same. Finish the step: the
+                        // system call's result is the child's pid.
+                        Err(e) => unread_child = Some(e),
+                    }
                     self.single_step(0)?;
                     continue;
                 }
                 WaitOutcome::Stopped { signal } if signal == libc::SIGTRAP => {
                     let regs = self.get_regs()?;
                     if regs.pc != svc_pc {
-                        return Ok(regs);
+                        return match unread_child {
+                            None => Ok(regs),
+                            Some(e) => {
+                                if let Ok(pid @ 1..) = i32::try_from(regs.regs[0]) {
+                                    *child = Some(Pid(pid));
+                                }
+                                Err(e)
+                            }
+                        };
                     }
                 }
                 WaitOutcome::Stopped { signal } => {
