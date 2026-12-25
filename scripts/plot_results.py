@@ -39,6 +39,7 @@ plt.rcParams.update(
         "axes.spines.top": False,
         "axes.spines.right": False,
         "svg.fonttype": "none",
+        "svg.hashsalt": "chronos",
     }
 )
 
@@ -105,7 +106,7 @@ def seek_cost():
         va="bottom",
     )
     fig.tight_layout(rect=(0, 0.1, 1, 1))
-    fig.savefig(OUT / "seek-cost.svg", facecolor="white")
+    fig.savefig(OUT / "seek-cost.svg", facecolor="white", metadata={"Date": None})
     plt.close(fig)
 
 
@@ -124,9 +125,9 @@ def reverse_animation(total, interval, start, target):
 
     tmp = pathlib.Path(tempfile.mkdtemp())
     for n, pos in enumerate(positions):
-        fig, ax = plt.subplots(figsize=(7.2, 2.2), dpi=110)
+        fig, ax = plt.subplots(figsize=(7.2, 2.45), dpi=110)
         ax.set_xlim(lo - 6, hi + 30)
-        ax.set_ylim(-1.3, 1.6)
+        ax.set_ylim(-1.95, 1.6)
         ax.axis("off")
         ax.plot([lo, hi + 14], [0, 0], color=GRID, linewidth=6, solid_capstyle="round")
         ax.text(hi + 16, 0, f"… {start}", va="center", fontsize=9, color=MUTED)
@@ -147,6 +148,10 @@ def reverse_animation(total, interval, start, target):
             else:
                 label = f"stopped at step {target}, {target - cp} instructions replayed"
         ax.text(lo - 6, 1.45, label, fontsize=10, color=INK, va="top")
+        ax.text(
+            lo - 6, -1.95, "Diagram. Step numbers from the loop_counter session in the README.",
+            fontsize=7.5, color=MUTED, va="bottom",
+        )
         fig.savefig(tmp / f"f{n:03d}.png", facecolor="white")
         plt.close(fig)
 
