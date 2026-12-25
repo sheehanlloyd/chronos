@@ -1,0 +1,14 @@
+# Run on the x86_64 host; the benchmark itself executes inside the emulated AArch64 guest.
+# Guest: QEMU virt, CPU model max (software emulation, TCG, no KVM), 4 cores, 6 GB, Ubuntu 24.04, kernel 6.8.0-155-generic.
+# These timings are those of an emulator, not of ARM64 hardware.
+REPO=/home/user/wt/track-b VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chronos-bench \
+  --fixture short --iterations 5 \
+  --out-dir evidence/bench/bench_short-clean \
+  --environment "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
+
+# Equivalent on an AArch64 Linux machine:
+#   cargo run --release -p chronos-bench -- --fixture short --iterations 5 --out-dir evidence/bench/bench_short-clean --environment "<what the machine is>"
+
+# Guest load just before the run (VM_LOCK=1 held the guest lock; nothing else of ours was running):
+#   04:39:10 up 2:45, load average: 0.87, 1.02, 1.28
+# The guest is shared with one other user, whose unlocked runs are not excluded by the lock.
