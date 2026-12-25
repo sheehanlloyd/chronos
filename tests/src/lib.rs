@@ -15,7 +15,8 @@
 //!   [`dwarf_fixture`] locate on-disk artifacts with actionable errors
 //!   when they are missing.
 //! - [`engine`] is the seam to the recording engine: the two traits the
-//!   evidence tooling drives, a refusing placeholder and a scripted fake.
+//!   evidence tooling drives, the adapter over the real recorder (AArch64
+//!   Linux only), a refusing placeholder for other hosts and a scripted fake.
 //! - [`fixture_check`] records an observation fixture through that seam
 //!   and compares every named point with its table.
 //! - [`obs`] holds observation tables: the expected state of a fixture at

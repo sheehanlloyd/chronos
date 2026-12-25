@@ -128,7 +128,8 @@ struct Args {
     runner: Option<String>,
 
     /// Replay lane: steps between checkpoints for every recording.
-    /// Default: chosen per program from its estimated length (16 to 256).
+    /// Default: chosen per program from the length of its recording
+    /// (16 for up to 12,800 steps, doubling from there).
     #[arg(long)]
     checkpoint_interval: Option<u64>,
 

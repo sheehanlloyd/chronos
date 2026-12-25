@@ -8,7 +8,7 @@
 //!   chronos-bench --fixture long --dry-run
 //!
 //! Exit codes: 0 complete, 1 failed (including processes left behind),
-//! 2 no engine attached (nothing was measured).
+//! 2 no engine on this architecture (nothing was measured).
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};

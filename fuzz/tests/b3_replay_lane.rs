@@ -75,6 +75,16 @@ fn faithful_engine_passes_all_engine_stages_and_is_closed() {
         report.by_boundary.values().sum::<u64>(),
         report.verified_points
     );
+    // Recorded once with the engine's interval to learn the length, then
+    // again with the interval chosen for it; both sessions were closed.
+    assert_eq!(report.checkpoint_interval, 16);
+    assert_eq!(engine.counters.records.get(), 2);
+    assert_eq!(engine.counters.closes.get(), 2);
+
+    // With an explicit interval there is a single recording.
+    let engine = FakeEngine::new(faithful_timeline(&program));
+    let report = check_with_engine(&engine, &case, None, Some(64)).expect("passes");
+    assert_eq!(report.checkpoint_interval, 64);
     assert_eq!(engine.counters.records.get(), 1);
     assert_eq!(engine.counters.closes.get(), 1);
 }
@@ -104,7 +114,11 @@ fn wrong_value_at_a_mark_fails_observe_with_step_and_fields() {
             actual: second.value.wrapping_add(7).to_string(),
         }]
     );
-    assert_eq!(engine.counters.closes.get(), 1, "session closed on failure");
+    assert_eq!(
+        engine.counters.closes.get(),
+        engine.counters.records.get(),
+        "every session closed on failure"
+    );
 }
 
 #[test]

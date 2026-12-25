@@ -174,6 +174,69 @@ fn describe(report: &FidelityReport) -> String {
     }
 }
 
+/// JSON members describing where the test ran: kernel release, platform
+/// vendor, and whether the CPU is QEMU's software model (implementer 0x00).
+fn environment_json() -> String {
+    let read = |p: &str| {
+        std::fs::read_to_string(p)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let cpuinfo = read("/proc/cpuinfo");
+    let emulated = cpuinfo
+        .lines()
+        .any(|l| l.starts_with("CPU implementer") && l.trim_end().ends_with("0x00"));
+    format!(
+        "  \"environment\": {{\n    \"arch\": \"{}\",\n    \"kernel\": \"{}\",\n    \
+         \"platform_vendor\": \"{}\",\n    \"software_emulated_cpu\": {emulated},\n    \
+         \"real_arm64_hardware\": \"{}\"\n  }},\n",
+        std::env::consts::ARCH,
+        read("/proc/sys/kernel/osrelease"),
+        read("/sys/class/dmi/id/sys_vendor"),
+        if emulated { "no" } else { "not determined" }
+    )
+}
+
+/// Record what a gate test saw: the deliberate fault and how the lane
+/// reported it.
+fn write_gate_evidence(name: &str, fault: &str, reports: &[&FidelityReport]) {
+    let Some(dir) = std::env::var_os("CHRONOS_EVIDENCE_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir).join("strict");
+    std::fs::create_dir_all(&dir).expect("evidence dir");
+    let mut json = String::from("{\n");
+    let _ = writeln!(json, "  \"test\": \"replay_fidelity::{name}\",");
+    json.push_str(&environment_json());
+    let _ = writeln!(json, "  \"fixture\": \"loop_counter\",");
+    let _ = writeln!(json, "  \"deliberate_fault\": \"{fault}\",");
+    let _ = writeln!(json, "  \"runs\": [");
+    for (i, report) in reports.iter().enumerate() {
+        let comma = if i + 1 < reports.len() { "," } else { "" };
+        let _ = writeln!(
+            json,
+            "    {{ \"mode\": \"{}\", \"points_checked\": {}, \"failed_points\": {}, \
+             \"mismatching_fields\": {}, \"acquisition_errors\": {}, \"retries\": {}, \
+             \"passes_strict_lane\": {}, \"reported_as\": \"{}\" }}{comma}",
+            match report.mode {
+                VerifyMode::Strict => "strict".to_string(),
+                VerifyMode::Diagnostic { max_attempts } =>
+                    format!("diagnostic (up to {max_attempts} attempts)"),
+            },
+            report.points_checked,
+            report.failed_points.len(),
+            report.mismatches.len(),
+            report.acquisition_errors.len(),
+            report.retries,
+            passes_strict_lane(report),
+            describe(report)
+        );
+    }
+    let _ = writeln!(json, "  ]");
+    json.push_str("}\n");
+    std::fs::write(dir.join(format!("{name}.json")), json).expect("write evidence");
+}
+
 fn write_evidence(name: &str, rec: &Recorder, report: &FidelityReport) {
     let Some(dir) = std::env::var_os("CHRONOS_EVIDENCE_DIR") else {
         return;
@@ -186,6 +249,7 @@ fn write_evidence(name: &str, rec: &Recorder, report: &FidelityReport) {
         json,
         "  \"test\": \"replay_fidelity::strict_every_point_{name}\","
     );
+    json.push_str(&environment_json());
     let _ = writeln!(json, "  \"fixture\": \"{name}\",");
     let _ = writeln!(json, "  \"mode\": \"strict\",");
     let _ = writeln!(json, "  \"stride\": 1,");
@@ -395,6 +459,7 @@ fn gate_a_persistently_wrong_observation_fails_strict() {
         attempts: None,
     });
     let report = rec.verify(STRICT).expect("verify");
+    let strict_report = report.clone();
     println!(
         "gate a (x5 misread at step {step} on every read): {}",
         describe(&report)
@@ -423,6 +488,11 @@ fn gate_a_persistently_wrong_observation_fails_strict() {
     assert_eq!(report.mismatches.len(), 3);
     assert_eq!(report.retries, 2);
     assert!(!passes_strict_lane(&report));
+    write_gate_evidence(
+        "gate_a_persistently_wrong_observation_fails_strict",
+        &format!("x5 misread at step {step} on every state read"),
+        &[&strict_report, &report],
+    );
 }
 
 /// (a) Real damage to the replayed process fails strict at the damaged step
@@ -444,6 +514,11 @@ fn gate_a_corrupted_replay_fails_strict() {
         "gate a (x27 damaged in the replay process at step {step}, next checkpoint {next_checkpoint}): {}; failed points {:?}",
         describe(&report),
         report.failed_points
+    );
+    write_gate_evidence(
+        "gate_a_corrupted_replay_fails_strict",
+        &format!("low bit of x27 flipped in the replay process after replay step {step}"),
+        &[&report],
     );
     assert!(!passes_strict_lane(&report));
     assert_eq!(report.first_failed_step(), Some(step));
@@ -475,6 +550,11 @@ fn gate_b_unavailable_state_fails_strict_as_an_acquisition_error() {
         "gate b (state read at step {step} fails): {}",
         describe(&report)
     );
+    write_gate_evidence(
+        "gate_b_unavailable_state_fails_strict_as_an_acquisition_error",
+        &format!("every state read at step {step} fails"),
+        &[&report],
+    );
     assert!(!passes_strict_lane(&report));
     assert!(!report.passed());
     assert_eq!(report.points_checked, total + 1);
@@ -504,6 +584,7 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
         attempts: Some(1),
     };
     let mut seen = Vec::new();
+    let mut strict_reports = Vec::new();
     for _ in 0..3 {
         let mut rec = record("loop_counter");
         let (step, _) = replayed_step(&rec);
@@ -526,6 +607,7 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
         // runs are therefore compared by what went wrong, not by the
         // absolute values.
         seen.push((m.step, m.field.clone(), m.expected ^ m.actual, m.attempt));
+        strict_reports.push(report);
     }
     assert_eq!(seen[0], (seen[0].0, "x5".to_string(), 0x10, 1));
     assert!(
@@ -558,6 +640,13 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
         "{text}"
     );
     assert!(text.starts_with("DIAGNOSTIC"), "{text}");
+    let mut all: Vec<&FidelityReport> = strict_reports.iter().collect();
+    all.push(&report);
+    write_gate_evidence(
+        "gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it",
+        &format!("x5 misread at step {step} on the first state read only"),
+        &all,
+    );
     assert!(
         !passes_strict_lane(&report),
         "a match after a retry is not a strict pass"

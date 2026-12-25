@@ -11,16 +11,16 @@
 //! 5. **verify**: have the engine replay the whole recording strictly.
 //!
 //! Stages 1 and 2 need only a C compiler. Stages 3 to 5 go through
-//! [`chronos_tests::engine::Engine`]; with no engine attached they end in
-//! a "not wired" verdict, which is reported as incomplete and never as a
-//! pass. Any failure leaves an artifact directory behind with everything
+//! [`chronos_tests::engine::Engine`], which is the Chronos recorder on
+//! AArch64 Linux. On any other host they end in a "not wired" verdict,
+//! which is reported as incomplete and never as a pass. Verification is
+//! strict: every step, one attempt, no retries. Any failure leaves an artifact directory behind with everything
 //! needed to look at the case again (see [`write_artifact`]).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-
-use std::collections::BTreeMap;
 
 use chronos_tests::engine::{
     goto_hit, observe, replayed_step_near, Boundary, Engine, EngineError, Fault, Location,
@@ -195,22 +195,25 @@ pub struct ReplayConfig {
     /// Print a line per case.
     pub verbose: bool,
     /// Steps between checkpoints for every recording. `None` picks one
-    /// per program from its estimated length (see
+    /// per program from its recorded length (see
     /// [`checkpoint_interval_for`]).
     pub checkpoint_interval: Option<u64>,
 }
 
-/// The checkpoint interval the lane records a program with when none is
-/// given: the smallest power of two from 16 to 256 that keeps the
-/// estimated recording within about 800 checkpoints.
+/// The engine's own checkpoint interval (`RecordOptions::default()`).
+const ENGINE_DEFAULT_INTERVAL: u64 = 64;
+
+/// The checkpoint interval the lane uses for a recording of `total_steps`
+/// steps when none is given: the smallest power of two from 16 up that
+/// keeps the recording within 800 checkpoints.
 ///
 /// Strict verification rebuilds every step from the nearest checkpoint,
 /// so its cost per step grows with the interval, and the engine stops
-/// taking checkpoints after 1024. The interval is a function of the seed
-/// alone, so a case reproduces with the same one.
-pub fn checkpoint_interval_for(est_steps: u64) -> u64 {
+/// taking checkpoints after 1024. The length of a program's recording is
+/// fixed by its seed, so a case reproduces with the same interval.
+pub fn checkpoint_interval_for(total_steps: u64) -> u64 {
     let mut interval = 16;
-    while interval < 256 && est_steps / interval > 800 {
+    while total_steps / interval > 800 {
         interval *= 2;
     }
     interval
@@ -375,13 +378,28 @@ pub fn check_with_engine(
 ) -> Result<EngineReport, CaseFailure> {
     let program = &case.program;
     let stop = Location::line(CASE_SOURCE_NAME, program.final_mark.line);
-    let interval =
-        checkpoint_interval.unwrap_or_else(|| checkpoint_interval_for(program.est_steps));
     let mut request = RecordRequest::new(&case.binary).until(stop);
-    request.checkpoint_interval = Some(interval);
-    let mut session = engine
-        .record(&request)
-        .map_err(|e| CaseFailure::from_engine(Stage::Record, "record", e))?;
+    request.checkpoint_interval = checkpoint_interval;
+    let record = |request: &RecordRequest| {
+        engine
+            .record(request)
+            .map_err(|e| CaseFailure::from_engine(Stage::Record, "record", e))
+    };
+    let mut session = record(&request)?;
+    let mut interval = checkpoint_interval.unwrap_or(ENGINE_DEFAULT_INTERVAL);
+    if checkpoint_interval.is_none() {
+        // The first recording (engine defaults) tells how long the program
+        // is; record again if another interval suits that length.
+        let chosen = checkpoint_interval_for(session.total_steps());
+        if chosen != interval {
+            session
+                .close()
+                .map_err(|e| CaseFailure::from_engine(Stage::Record, "close session", e))?;
+            request.checkpoint_interval = Some(chosen);
+            session = record(&request)?;
+            interval = chosen;
+        }
+    }
 
     let result = (|| {
         let total_steps = session.total_steps();
