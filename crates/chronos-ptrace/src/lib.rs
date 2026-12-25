@@ -1,6 +1,8 @@
-//! Safe wrapper over raw `ptrace` for AArch64 Linux. **All `unsafe` in the Chronos
-//! workspace lives in this crate** (confined further to [`raw`] and the child side
-//! of [`Tracee::launch`]); every other crate builds on the safe API here.
+//! Safe wrapper over raw `ptrace` for AArch64 Linux. **All `unsafe` in the
+//! debugger itself lives in this crate** (confined further to [`raw`] and the
+//! child side of [`Tracee::launch`]); the other debugger crates build on the safe
+//! API here. The benchmark tool and the test harness, which are not part of the
+//! debugger, make a few direct libc calls of their own.
 //!
 //! # Responsibilities
 //! - Launch a target under `ptrace` with ASLR disabled and stop it at its first
