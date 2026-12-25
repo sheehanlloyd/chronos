@@ -16,6 +16,8 @@
 //!   when they are missing.
 //! - [`engine`] is the seam to the recording engine: the two traits the
 //!   evidence tooling drives, a refusing placeholder and a scripted fake.
+//! - [`fixture_check`] records an observation fixture through that seam
+//!   and compares every named point with its table.
 //! - [`obs`] holds observation tables: the expected state of a fixture at
 //!   named points, a comparison that names every differing field, and
 //!   deliberate mismatches to prove the comparison can fail.
@@ -23,6 +25,7 @@
 #![warn(missing_docs)]
 
 pub mod engine;
+pub mod fixture_check;
 pub mod obs;
 
 use std::collections::BTreeSet;

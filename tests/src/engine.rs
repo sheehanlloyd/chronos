@@ -191,6 +191,8 @@ pub struct SessionStats {
     pub live_pid: Option<i32>,
     /// Recorded timer reads.
     pub timer_reads: u64,
+    /// Exit code of the program, when the recording ran to its exit.
+    pub exit_code: Option<i32>,
 }
 
 /// A recording engine.
@@ -356,6 +358,8 @@ pub mod fake {
     pub struct Timeline {
         /// The steps, starting with step 0.
         pub steps: Vec<FakeStep>,
+        /// Exit code reported for the recording, if it "ran to exit".
+        pub exit_code: Option<i32>,
     }
 
     impl Timeline {
@@ -363,6 +367,7 @@ pub mod fake {
         pub fn with_steps(total_steps: u64) -> Self {
             Self {
                 steps: vec![FakeStep::default(); total_steps as usize + 1],
+                exit_code: None,
             }
         }
 
@@ -585,6 +590,7 @@ pub mod fake {
                 checkpoint_pids: Vec::new(),
                 live_pid: None,
                 timer_reads: 0,
+                exit_code: self.timeline.exit_code,
             }
         }
 
