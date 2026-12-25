@@ -64,6 +64,18 @@ pub enum PtraceError {
         source: io::Error,
     },
 
+    /// A signal sent to the process from outside was reported while an injected
+    /// system call was being stepped, and the caller asked for that to be
+    /// reported rather than discarded. The process has been put back as it was;
+    /// the signal has not been delivered.
+    #[error("signal {signal} arrived for pid {pid} during an injected system call")]
+    SignalDuringInjection {
+        /// The target pid.
+        pid: Pid,
+        /// The signal that was reported.
+        signal: i32,
+    },
+
     /// A partial memory transfer: fewer bytes moved than requested.
     #[error("partial memory transfer for pid {pid} at {addr:?}: moved {got} of {want} bytes")]
     ShortMemTransfer {

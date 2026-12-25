@@ -18,7 +18,7 @@ use chronos_dwarf::{
     resolve_load_base, AddressTranslator, DwarfInfo, ElfImage, LineRow, LineTable, UnwindInfo,
     UnwindRow,
 };
-use chronos_ptrace::{Tracee, WaitOutcome, WaitResult};
+use chronos_ptrace::{ProcessGroup, StraySignal, Tracee, WaitOutcome, WaitResult};
 use std::collections::BTreeMap;
 
 /// A described stack frame: the raw [`Frame`] plus resolved function and source.
@@ -60,14 +60,19 @@ pub struct Inferior {
 }
 
 impl Inferior {
-    /// Launch `program` with `args`, resolve its load base, and return it stopped
-    /// at the entry point.
+    /// Launch `program` with `args` in the debugger's process group, resolve its
+    /// load base, and return it stopped at the entry point.
     pub fn launch(program: &str, args: &[String]) -> Result<Inferior> {
+        Inferior::launch_in(program, args, ProcessGroup::Inherit)
+    }
+
+    /// As [`Inferior::launch`], choosing the process group the target runs in.
+    pub fn launch_in(program: &str, args: &[String], group: ProcessGroup) -> Result<Inferior> {
         let elf = ElfImage::load(program)?;
         let line_table = LineTable::build(&elf)?;
         let dwarf_info = DwarfInfo::build(&elf)?;
         let unwind_info = UnwindInfo::build(&elf)?;
-        let tracee = Tracee::launch(program, args)?;
+        let tracee = Tracee::launch_in(program, args, group)?;
         let translator = resolve_load_base(tracee.pid(), &elf)?;
         Ok(Inferior {
             tracee,
@@ -626,9 +631,14 @@ impl Inferior {
     /// Create a checkpoint: a copy-on-write forked snapshot with **clean** code
     /// (breakpoints are removed before the fork and reinserted after), returned as
     /// a stopped tracee the caller owns.
+    ///
+    /// A signal sent to this process from outside that is reported while the
+    /// snapshot is being made is not discarded: the call fails with
+    /// [`chronos_ptrace::PtraceError::SignalDuringInjection`] and no snapshot is
+    /// left behind.
     pub fn fork_checkpoint(&mut self) -> Result<Tracee> {
         self.remove_breakpoints_from_memory()?;
-        let result = self.tracee.checkpoint();
+        let result = self.tracee.checkpoint(StraySignal::Report);
         // Reinsert regardless of the checkpoint outcome so the live process is
         // always left consistent.
         let reinsert = self.reinsert_breakpoints();

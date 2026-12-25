@@ -13,7 +13,9 @@
 //!    replay classify the stop after every single-step. Anything other than a
 //!    completed step — a signal about to be delivered, a clone/fork/exec event,
 //!    an unknown trap — is reported as [`RecordError::Unsupported`]; the step
-//!    counter never advances past something that was not an instruction.
+//!    counter never advances past something that was not an instruction. The
+//!    one stop that is not judged is a signal sent from outside to a checkpoint
+//!    or a replay process: it is discarded and the step is issued again.
 //! 2. **A position is published only after it was reached and checked.** A seek
 //!    builds a candidate process, validates every replay step, compares the
 //!    candidate's registers with the ones recorded at the target step, and only
@@ -34,12 +36,13 @@ use crate::options::{CancelToken, FaultPlan, ObservationMode, RecordOptions, Rec
 use chronos_arch::encoding::{decode_mrs_timer, is_svc};
 use chronos_arch::{ModuleAddr, Pid, UserRegs, VirtAddr};
 use chronos_core::step::SI_USER;
+use chronos_core::CoreError;
 use chronos_core::{
     is_svc_step_stop, step_tracee, take_pending_step_trap, BreakpointId, Inferior, PendingTrap,
     Stepped, StopReason,
 };
 use chronos_dwarf::{CfaRule, LineRow, LineTable};
-use chronos_ptrace::{PtraceEvent, Tracee};
+use chronos_ptrace::{ProcessGroup, PtraceError, PtraceEvent, StraySignal, Tracee};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
@@ -114,6 +117,11 @@ fn refuse_if_unrecordable(elf: &chronos_dwarf::ElfImage) -> Result<()> {
     Ok(())
 }
 
+/// Why a signal for the target ends a recording.
+const SIGNAL_DETAIL: &str =
+    "Chronos does not record or replay signal delivery (handlers, or a fatal signal such \
+     as a crash), so it stops here instead of treating the signal as an instruction.";
+
 /// The verdict on the stop that followed one single-step.
 enum StepKind {
     /// Exactly one instruction completed.
@@ -141,11 +149,9 @@ fn judge_step(stop: StopReason, stepped_svc: bool) -> StepKind {
             UnsupportedEvent::Killed(signal),
             "The process being stepped no longer exists.",
         ),
-        StopReason::Signal { signal } => StepKind::Rejected(
-            UnsupportedEvent::Signal(signal),
-            "Chronos does not record or replay signal delivery (handlers, or a fatal signal such \
-             as a crash), so it stops here instead of treating the signal as an instruction.",
-        ),
+        StopReason::Signal { signal } => {
+            StepKind::Rejected(UnsupportedEvent::Signal(signal), SIGNAL_DETAIL)
+        }
         StopReason::PtraceEvent {
             event: PtraceEvent::Clone | PtraceEvent::Fork | PtraceEvent::Vfork,
         } => StepKind::Rejected(
@@ -472,6 +478,54 @@ struct Candidate {
     exit: Option<i32>,
 }
 
+/// The most signals from outside that are discarded within one replay step.
+const MAX_STRAY_SIGNALS: u32 = 256;
+
+/// Whether the signal a replay process is stopped for was sent to it from
+/// outside (by another process, or by the kernel on a terminal's behalf)
+/// rather than raised by the instruction it just ran. The kernel marks a fault
+/// with a positive `si_code`; a signal it sends itself has `SI_KERNEL`.
+fn sent_from_outside(tracee: &Tracee, signal: i32) -> Result<bool> {
+    let code = tracee.siginfo()?.si_code;
+    let fault = matches!(
+        signal,
+        libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE | libc::SIGSYS
+    );
+    Ok(code <= 0 || (code == libc::SI_KERNEL && !fault))
+}
+
+/// A process the engine replays in. Nothing recorded contains a signal, so a
+/// signal that reaches such a process from outside is not part of the
+/// execution being reproduced: it is discarded and the step is issued again.
+/// The kernel reports such a signal before the stepped instruction runs or
+/// after it has completed, so the instruction still runs exactly once.
+struct ReplayProcess<'a>(&'a mut Tracee);
+
+impl Stepped for ReplayProcess<'_> {
+    type Error = RecordError;
+    fn step_once(&mut self) -> Result<StopReason> {
+        for _ in 0..MAX_STRAY_SIGNALS {
+            match step_tracee(self.0)? {
+                StopReason::Signal { signal } if sent_from_outside(self.0, signal)? => {
+                    tracing::debug!(
+                        target: "chronos::record",
+                        pid = self.0.pid().as_raw(),
+                        signal,
+                        "discarding a signal sent to a replay process"
+                    );
+                }
+                stop => return Ok(stop),
+            }
+        }
+        Err(RecordError::Replay(format!(
+            "more than {MAX_STRAY_SIGNALS} signals reached the replay process within one step"
+        )))
+    }
+    fn current_regs(&self) -> Result<UserRegs> {
+        Ok(self.0.get_regs()?)
+    }
+}
+
 /// Execute replay step `g` (taking the candidate from point `g - 1` to `g`) and
 /// validate it. Returns `Some(code)` when the step was the recorded exit.
 fn replay_step(tracee: &mut Tracee, g: u64, tape: &Tape, faults: &Faults) -> Result<Option<i32>> {
@@ -481,7 +535,7 @@ fn replay_step(tracee: &mut Tracee, g: u64, tape: &Tape, faults: &Faults) -> Res
             signal: libc::SIGKILL,
         }
     } else {
-        let stop = step_tracee(tracee)?;
+        let stop = ReplayProcess(tracee).step_once()?;
         if faults.interrupt_at(g) && !stop.is_terminal() {
             StopReason::Signal {
                 signal: libc::SIGSTOP,
@@ -497,7 +551,7 @@ fn replay_step(tracee: &mut Tracee, g: u64, tape: &Tape, faults: &Faults) -> Res
     };
     let stepped_svc = tape.svc_steps.contains(&g);
     let kind = match judge_step(stop, stepped_svc) {
-        StepKind::Completed if stepped_svc => finish_svc_step(tracee)?,
+        StepKind::Completed if stepped_svc => finish_svc_step(&mut ReplayProcess(tracee))?,
         kind => kind,
     };
     match kind {
@@ -647,7 +701,9 @@ impl Recorder {
         // a continue. Nothing before `main` is recorded or policed step by step;
         // whatever the loader and libc start-up did is simply part of the state
         // the first checkpoint captures.
-        let mut inf = Inferior::launch(program, args)?;
+        // The target gets its own process group, so signals a terminal sends to
+        // the foreground group never reach it or the processes cloned from it.
+        let mut inf = Inferior::launch_in(program, args, ProcessGroup::Own)?;
         let (bp, _) = inf.set_breakpoint_function("main")?;
         match inf.resume()? {
             StopReason::Breakpoint { .. } => {}
@@ -793,7 +849,18 @@ impl Recorder {
                 "checkpoint at step {step} failed"
             )));
         }
-        let tracee = self.inf.fork_checkpoint()?;
+        // A signal that reaches the target while the snapshot is being made is a
+        // signal for the target, like one that shows up between two steps.
+        let tracee = self.inf.fork_checkpoint().map_err(|e| match e {
+            CoreError::Ptrace(PtraceError::SignalDuringInjection { signal, .. }) => {
+                RecordError::Unsupported {
+                    step: step + 1,
+                    event: UnsupportedEvent::Signal(signal),
+                    detail: SIGNAL_DETAIL.to_string(),
+                }
+            }
+            other => other.into(),
+        })?;
         self.checkpoints.push(Checkpoint { step, tracee });
         Ok(())
     }
@@ -1061,7 +1128,7 @@ impl Recorder {
                 "cloning the checkpoint at step {base} failed"
             )));
         }
-        let pid = checkpoints[idx].tracee.checkpoint()?;
+        let pid = checkpoints[idx].tracee.checkpoint(StraySignal::Discard)?;
         let mut cand = Candidate {
             tracee: Tracee::from_stopped(pid, true),
             step: base,
