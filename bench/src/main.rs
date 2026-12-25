@@ -87,6 +87,13 @@ struct Args {
     #[arg(long)]
     out_dir: Option<PathBuf>,
 
+    /// A sentence describing the machine, stored verbatim in the report
+    /// (for example "QEMU TCG guest on an x86_64 host"). Use it for what
+    /// the tool cannot detect from inside, such as the host under an
+    /// emulator. Also read from CHRONOS_BENCH_ENVIRONMENT.
+    #[arg(long)]
+    environment: Option<String>,
+
     /// Write the plan and host description without measuring anything.
     #[arg(long)]
     dry_run: bool,
@@ -133,7 +140,11 @@ fn main() -> anyhow::Result<()> {
     });
 
     let engine = attached_engine();
-    let host = meta::collect();
+    let host = meta::collect(
+        args.environment
+            .clone()
+            .or_else(|| std::env::var("CHRONOS_BENCH_ENVIRONMENT").ok()),
+    );
     let started_unix_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -211,6 +222,10 @@ fn main() -> anyhow::Result<()> {
         report.host.cpu_model,
         report.host.virtualization.verdict
     );
+    println!("measured  : {}", report.host.measured_on);
+    if let Some(declared) = &report.host.declared_environment {
+        println!("declared  : {declared}");
+    }
     println!("samples   : {}", report.sample_count);
     for (name, m) in &report.metrics {
         println!(

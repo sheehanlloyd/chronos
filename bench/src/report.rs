@@ -54,6 +54,12 @@ pub mod metric {
     pub const CHECKPOINT_RSS_COUNTED: &str = "checkpoint_rss_counted";
     /// Peak resident memory of the debugger process so far, kB (`VmHWM`).
     pub const DEBUGGER_PEAK_RSS: &str = "debugger_peak_rss";
+    /// Steps between the last retained checkpoint and the end of the
+    /// recording. Larger than the checkpoint interval when the engine
+    /// stopped taking checkpoints (its cap), which makes late seeks slow.
+    pub const STEPS_AFTER_LAST_CHECKPOINT: &str = "steps_after_last_checkpoint";
+    /// Recorded steps that were system calls.
+    pub const SYSCALL_STEPS: &str = "syscall_steps";
 }
 
 /// One measured value.
@@ -250,10 +256,10 @@ pub fn standard_notes(budgets: &Budgets, host: &HostMeta) -> Vec<String> {
         ),
     ];
     if host.virtualization.verdict != "none-detected" {
-        notes.push(format!(
-            "Host detection says `{}`; timings on emulated or virtual hardware do not transfer to real hardware.",
-            host.virtualization.verdict
-        ));
+        notes.push(host.measured_on.clone());
+    }
+    if let Some(declared) = &host.declared_environment {
+        notes.push(format!("Declared environment: {declared}"));
     }
     if host.git_dirty == Some(true) {
         notes.push("The working tree had uncommitted changes.".to_string());

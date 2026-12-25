@@ -165,6 +165,21 @@ fn measure_session(
         "count",
     );
 
+    out.push(
+        metric::STEPS_AFTER_LAST_CHECKPOINT,
+        0,
+        String::new(),
+        total - stats.checkpoint_steps.last().copied().unwrap_or(0),
+        "steps",
+    );
+    out.push(
+        metric::SYSCALL_STEPS,
+        0,
+        String::new(),
+        stats.syscall_steps,
+        "steps",
+    );
+
     for (index, target) in seek_targets(budgets.seed, total, budgets.seek_samples)
         .into_iter()
         .enumerate()
