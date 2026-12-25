@@ -1,23 +1,27 @@
-//! The strict replay lane (SPEC §6). This file is the one required gate for
-//! replay fidelity.
+//! The strict replay lane. This file is the one required gate for replay
+//! fidelity.
 //!
 //! Every fixture below is recorded and then verified at **every** execution
 //! point: stride 1, with the start, the end and every checkpoint boundary
 //! included, one reconstruction per point. Any mismatching field or any
 //! failure to acquire a point's state fails the test. Nothing is retried.
+//! The number of points in each boundary class is computed here from the
+//! checkpoint steps and the engine's report must equal it.
 //!
-//! The `gate_*` tests prove the lane can fail: a persistently wrong state,
-//! an unavailable state and an intermittent mismatch each fail it, and the
+//! The four `gate_*` tests prove the lane can fail: a persistently wrong
+//! observation, a replay process whose register was really changed, an
+//! unavailable state and an intermittent mismatch each fail it, and the
 //! unavailable state is reported as an acquisition error rather than as a
 //! mismatch or as zeroes.
 //!
 //! Repeated attempts exist only in `diagnostic_retry_report`, which is
 //! ignored by default, never asserts a pass, and prints how many retries were
-//! needed. The repeated strict measurement lives in `a5_strict_replay.rs`
-//! (`soak`).
+//! needed, and in the diagnostic half of `gate_c`, which asserts that a pass
+//! reached by retrying is not a strict pass. The repeated strict measurement
+//! lives in `a5_strict_replay.rs` (`soak`).
 //!
 //! With `CHRONOS_EVIDENCE_DIR` set, each fixture's counts are written to
-//! `<dir>/strict/<fixture>.json`.
+//! `<dir>/strict/<fixture>.json` and each gate's to `<dir>/strict/gate_*.json`.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
