@@ -9,8 +9,10 @@
 
 use crate::breakpoint::{Breakpoint, BreakpointId, SourceLocation};
 use crate::error::{CoreError, Result};
+use crate::step::{is_svc_step_stop, take_pending_step_trap, PendingTrap};
 use crate::stop::{classify_sigtrap, StopReason, TrapKind};
 use crate::unwind::{self, Frame, MemReader, RowSource};
+use chronos_arch::encoding::is_svc;
 use chronos_arch::{InstructionWord, ModuleAddr, UserRegs, VirtAddr, BRK_WORD};
 use chronos_dwarf::{
     resolve_load_base, AddressTranslator, DwarfInfo, ElfImage, LineRow, LineTable, UnwindInfo,
@@ -382,14 +384,44 @@ impl Inferior {
     }
 
     /// Execute exactly one instruction (`stepi`). Over a breakpoint this is the
-    /// step-over sequence; otherwise a plain single-step.
+    /// step-over sequence; otherwise a plain single-step. A system call is one
+    /// instruction: the kernel runs it to completion inside the step, and the
+    /// stop is reported as [`StopReason::SingleStep`] like any other.
     pub fn step_instruction(&mut self) -> Result<StopReason> {
         self.ensure_alive()?;
-        if self.at_inserted_breakpoint()? {
-            return self.step_over_current_breakpoint();
+        let svc = is_svc(self.read_instruction_word(self.pc()?)?);
+        let stop = if self.at_inserted_breakpoint()? {
+            self.step_over_current_breakpoint()?
+        } else {
+            self.tracee.single_step(0)?;
+            self.wait_and_classify()?
+        };
+        if svc && is_svc_step_stop(stop) {
+            self.finish_svc_step()
+        } else {
+            Ok(stop)
         }
-        self.tracee.single_step(0)?;
-        self.wait_and_classify()
+    }
+
+    /// Complete a step over an `svc` by taking the step trap the kernel left
+    /// pending (see [`crate::step`]).
+    fn finish_svc_step(&mut self) -> Result<StopReason> {
+        let stop = match take_pending_step_trap(&mut self.tracee)? {
+            PendingTrap::NotPending | PendingTrap::Taken => StopReason::SingleStep,
+            PendingTrap::Other(stop) => stop,
+            PendingTrap::Ran => {
+                return Err(CoreError::Unexpected(
+                    "an instruction ran where the step trap left pending by a system call was \
+                     expected"
+                        .into(),
+                ))
+            }
+        };
+        if stop.is_terminal() {
+            self.alive = false;
+        }
+        self.last_stop = Some(stop);
+        Ok(stop)
     }
 
     /// Continue, resuming automatically through syscall stops and benign events,
