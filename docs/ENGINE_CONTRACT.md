@@ -79,7 +79,7 @@ step budget of 5,000,000 the trace alone is 160 MB.
 `observe()` reads the current position's observation from the live process. A
 failed read is an error; it never returns zeros.
 
-Tests: `a1_seek_truth.rs`, `a3_lifecycle.rs::observation_budget_falls_back_to_digests`.
+Tests: `seek.rs`, `lifecycle.rs::observation_budget_falls_back_to_digests`.
 
 ## 3. Position and reads
 
@@ -104,7 +104,7 @@ return `RecordError::NoLiveState { step, code }`, and
 
 A fresh recording is positioned at its final point.
 
-Test: `a1_seek_truth.rs::recording_that_ends_in_exit_has_a_terminal_final_point`.
+Test: `seek.rs::recording_that_ends_in_exit_has_a_terminal_final_point`.
 
 ## 4. Moving
 
@@ -169,9 +169,9 @@ the terminal point there is no current frame, so `reverse_next` behaves like
 Line stepping and continue decide where to go from the recorded PC/SP trace and
 then seek there once; they do not replay to search.
 
-Tests: `a1_seek_truth.rs` (seek points, range, ends, failed seeks),
-`a4_breakpoints.rs::crossing_files_at_the_same_line_number_is_a_stop`,
-`a4_breakpoints.rs::reverse_next_does_not_stop_inside_callees_but_reverse_step_does`.
+Tests: `seek.rs` (seek points, range, ends, failed seeks),
+`breakpoints.rs::crossing_files_at_the_same_line_number_is_a_stop`,
+`breakpoints.rs::reverse_next_does_not_stop_inside_callees_but_reverse_step_does`.
 
 ## 5. Breakpoints
 
@@ -214,7 +214,7 @@ the line is about to execute, none of it has run yet.
   distinguishable.
 - The terminal point has no PC and is never a hit.
 
-Tests: `a4_breakpoints.rs` (recursion, several addresses, add/remove, duplicates,
+Tests: `breakpoints.rs` (recursion, several addresses, add/remove, duplicates,
 invalid ids, ambiguous names).
 
 ## 6. Supported targets
@@ -264,7 +264,7 @@ and still behaves differently on replay is caught only if the difference reaches
 an observed register at a step the engine checks (the target of a seek, or every
 point under `verify`).
 
-Tests: `a2_unsupported.rs`, `m6_refusal.rs`, `b1_step_count.rs` (one step per
+Tests: `unsupported_events.rs`, `refusal.rs`, `step_count.rs` (one step per
 instruction at every checkpoint interval).
 
 ## 7. Budgets and limits
@@ -305,7 +305,7 @@ their pids.
 All calls on a `Recorder` must come from the thread that created it; the kernel
 ties traced processes to the tracing thread.
 
-Tests: `a3_lifecycle.rs`.
+Tests: `lifecycle.rs`.
 
 ## 8. Verification
 
@@ -338,7 +338,7 @@ times, on the grounds that checkpoint creation disturbs the state transiently
 and that replay is occasionally nondeterministic under load. Neither is done any
 more, and measurement does not support either claim for the observed state:
 
-- `a5_strict_replay.rs::soak`, strict, stride 1, boundaries included, four
+- `replay_soak.rs::soak`, strict, stride 1, boundaries included, four
   threads each recording and verifying at the same time, five rounds:
   58,800 points checked across `loop_counter`, `recursion`, `counter_read` and
   `use_after_free` (880 of them at checkpoint steps, 880 just before and

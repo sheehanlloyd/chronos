@@ -1,5 +1,5 @@
 {
-  "test": "replay_fidelity::gate_a_persistently_wrong_observation_fails_strict",
+  "test": "replay_fidelity::persistently_wrong_observation_fails_strict",
   "environment": {
     "arch": "aarch64",
     "kernel": "6.8.0-155-generic",

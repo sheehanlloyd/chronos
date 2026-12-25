@@ -258,7 +258,7 @@ The backend's breakpoint list is the engine's list.
 The `chronos replay` REPL is built on the same session code: for the same
 `seek N`, its `where` line and `print` output give the same step, PC,
 file:line and values as this API (checked by
-`crates/chronos-cli/tests/c4_live_smoke.rs`).
+`crates/chronos-cli/tests/live_smoke.rs`).
 
 ## Errors
 

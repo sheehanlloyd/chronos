@@ -1,5 +1,5 @@
 {
-  "test": "replay_fidelity::gate_b_unavailable_state_fails_strict_as_an_acquisition_error",
+  "test": "replay_fidelity::unavailable_state_fails_strict_as_an_acquisition_error",
   "environment": {
     "arch": "aarch64",
     "kernel": "6.8.0-155-generic",

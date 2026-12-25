@@ -112,5 +112,5 @@ fn counter_read_replays_identical_timer_value() {
     );
 }
 
-// Process-lifetime checks (no leaked or zombie processes) live in a3_lifecycle.rs,
+// Process-lifetime checks (no leaked or zombie processes) live in lifecycle.rs,
 // which runs its tests one at a time so that counting descendants is meaningful.

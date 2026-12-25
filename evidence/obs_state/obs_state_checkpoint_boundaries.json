@@ -63,5 +63,5 @@
       "strict_verify": "not run in this test; see the strict lane"
     }
   ],
-  "test": "b2_obs_state_engine::points_at_and_next_to_checkpoint_boundaries_match_the_table"
+  "test": "obs_state_engine::points_at_and_next_to_checkpoint_boundaries_match_the_table"
 }

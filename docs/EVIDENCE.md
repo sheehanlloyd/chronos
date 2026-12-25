@@ -105,10 +105,10 @@ the strict lane to fail (fixture `loop_counter`, 1,007 points per pass). Raw:
 
 | Test | Fault | Strict result |
 |---|---|---|
-| `gate_a_persistently_wrong_observation_fails_strict` | x5 is misread at one step, on every read | Fails: 1 failed point, 1 mismatching field (`x5`), 0 acquisition errors, 0 retries. With three attempts allowed it still never matches (3 mismatches, 2 retries). |
-| `gate_a_corrupted_replay_fails_strict` | a bit of x27 is flipped in the replay process itself at step 503 | Fails: 9 failed points, steps 503 to 511, which is from the damage up to the last step before the next checkpoint (512). |
-| `gate_b_unavailable_state_fails_strict_as_an_acquisition_error` | every state read at one step fails | Fails: 1 failed point, **1 acquisition error, 0 mismatches**. The unavailable state is not compared and is not treated as zeroes. |
-| `gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it` | x5 is misread at one step, on the first read only | Fails in each of three fresh recordings, identically (same step, field and flipped bits): 1 failed point, 1 mismatch, 0 retries. |
+| `persistently_wrong_observation_fails_strict` | x5 is misread at one step, on every read | Fails: 1 failed point, 1 mismatching field (`x5`), 0 acquisition errors, 0 retries. With three attempts allowed it still never matches (3 mismatches, 2 retries). |
+| `corrupted_replay_fails_strict` | a bit of x27 is flipped in the replay process itself at step 503 | Fails: 9 failed points, steps 503 to 511, which is from the damage up to the last step before the next checkpoint (512). |
+| `unavailable_state_fails_strict_as_an_acquisition_error` | every state read at one step fails | Fails: 1 failed point, **1 acquisition error, 0 mismatches**. The unavailable state is not compared and is not treated as zeroes. |
+| `intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it` | x5 is misread at one step, on the first read only | Fails in each of three fresh recordings, identically (same step, field and flipped bits): 1 failed point, 1 mismatch, 0 retries. |
 
 **Retries are diagnostic only.** In `gate_c` the same intermittent fault is
 also run with up to three attempts per point. That run is reported as
@@ -126,10 +126,10 @@ CHRONOS_DIAG_ATTEMPTS=3 cargo test -p chronos-record --test replay_fidelity diag
 Last observed (emulated, run while the replay-lane stress pass below was also running): all nine fixtures, 10,054 points, 0 retries. Every point matched on its first attempt.
 
 Repeated *strict* passes under load (no retries; a stress measurement, not a
-gate) are `a5_strict_replay.rs::soak`:
+gate) are `replay_soak.rs::soak`:
 
 ```
-CHRONOS_SOAK_RUNS=5 CHRONOS_SOAK_THREADS=4 cargo test -p chronos-record --test a5_strict_replay soak -- --ignored --nocapture
+CHRONOS_SOAK_RUNS=5 CHRONOS_SOAK_THREADS=4 cargo test -p chronos-record --test replay_soak soak -- --ignored --nocapture
 ```
 
 Last observed (emulated, 5 runs on each of 4 threads, started while four replay-lane processes were also running, with a guest load average of about 8 on 4 cores): 58,800 points across `loop_counter`, `recursion`, `counter_read` and `use_after_free` (880 at a checkpoint, 880 just before one, 960 just after one), 0 mismatches, 0 acquisition errors, 1,729 s.
@@ -153,22 +153,22 @@ The table (`tests/fixtures/obs_state.expect.json`) does not come from the
 replay routine. It is kept honest three ways, none of which involve Chronos:
 a model of the program in Rust must reproduce the committed JSON byte for
 byte; a build with `-DOBS_TRACE` prints the state at every arrival and
-`b2_obs_state` compares that with the table; and
+`obs_state` compares that with the table; and
 `tests/tools/obs_state_gdb_check.py` has GDB stop at every point on AArch64
 and compares variables, registers and flags. The program also checks its own
 final values and exits non-zero if any is wrong.
 
-**Test.** `tests/tests/b2_obs_state_engine.rs` (seven tests).
+**Test.** `tests/tests/obs_state_engine.rs` (seven tests).
 
 **Command.**
 
 ```
-cargo test -p chronos-tests --test b2_obs_state_engine -- --nocapture
-# here: CHRONOS_EVIDENCE_DIR=$PWD/evidence /opt/armvm/vm-test.sh -p chronos-tests --test b2_obs_state_engine -- --nocapture
+cargo test -p chronos-tests --test obs_state_engine -- --nocapture
+# here: CHRONOS_EVIDENCE_DIR=$PWD/evidence /opt/armvm/vm-test.sh -p chronos-tests --test obs_state_engine -- --nocapture
 ```
 
 **Last observed result (emulated).** 7 passed, 0 failed; 639 s for
-the test binary. Raw: `evidence/b2/*.json`.
+the test binary. Raw: `evidence/obs_state/*.json`.
 
 `recording_matches_the_table_at_every_named_point`: the recording is 4,157
 steps. All 62 arrivals in the table were found (9 single points, 48 loop
@@ -288,12 +288,12 @@ cargo run -p chronos-fuzz -- --lane replay --curated --summary-json evidence/rep
 
 **Last observed result (emulated).** 12 of 12 seeds passed, 0 failed. 57,807 steps recorded in total (from 428 to 10,402 per program), 41 marked values compared, 57,819 points verified strictly: 12 start, 3,607 at a checkpoint, 3,607 just before one, 3,619 just after one, 46,962 interior, 12 final. 0 mismatching fields, 0 acquisition errors, 0 retries. Every kind of generated snippet occurs in at least 5 of the seeds. The run took 24 minutes, with nothing else running in the guest. Raw: `evidence/replay/curated.json`.
 
-**The lane can fail.** `fuzz/tests/b3_replay_engine.rs` runs the pinned seed
+**The lane can fail.** `fuzz/tests/replay_engine.rs` runs the pinned seed
 11 through the real recorder (428 steps, 3 marks, 429 points verified), and
 then each engine-backed known-bad mode twice:
 
 ```
-cargo test -p chronos-fuzz --test b3_replay_engine -- --nocapture
+cargo test -p chronos-fuzz --test replay_engine -- --nocapture
 cargo run -p chronos-fuzz -- --lane replay --repro 11 --known-bad expected-mark   # or: observation, replay
 ```
 
@@ -334,13 +334,13 @@ narrow class by design; a pass says nothing about programs outside it.
 
 ## Defect found and fixed: a system call took two recorded steps
 
-**Test.** `crates/chronos-record/tests/b1_step_count.rs`. Six tests. Three of
+**Test.** `crates/chronos-record/tests/step_count.rs`. Six tests. Three of
 them failed before the fix and were kept as the record of the defect; they
 pass now, unchanged. Two are controls, and one was added with the fix (the
 same recording at checkpoint intervals 1, 2, 5, 7, 16 and 64).
 
 ```
-cargo test -p chronos-record --test b1_step_count -- --nocapture
+cargo test -p chronos-record --test step_count -- --nocapture
 ```
 
 **Last observed result (emulated).** 6 passed, 0 failed, 120 s.
@@ -467,16 +467,16 @@ gdb -q -batch -x tests/tools/obs_state_gdb_check.py
 
 # required lane (AArch64 Linux)
 cargo test -p chronos-record --test replay_fidelity
-cargo test -p chronos-tests --test b2_obs_state_engine
-cargo test -p chronos-fuzz --test b3_replay_engine
+cargo test -p chronos-tests --test obs_state_engine
+cargo test -p chronos-fuzz --test replay_engine
 cargo run -p chronos-fuzz -- --lane replay --curated
 
 # one step per instruction at every checkpoint interval (see "Defect found and fixed")
-cargo test -p chronos-record --test b1_step_count
+cargo test -p chronos-record --test step_count
 
 # diagnostic and stress (never a gate)
 CHRONOS_DIAG_ATTEMPTS=3 cargo test -p chronos-record --test replay_fidelity diagnostic_retry_report -- --ignored --nocapture
-CHRONOS_SOAK_RUNS=5 CHRONOS_SOAK_THREADS=4 cargo test -p chronos-record --test a5_strict_replay soak -- --ignored --nocapture
+CHRONOS_SOAK_RUNS=5 CHRONOS_SOAK_THREADS=4 cargo test -p chronos-record --test replay_soak soak -- --ignored --nocapture
 cargo run -p chronos-fuzz -- --lane replay --seed-range 1000..1400 --duration 3600
 
 # smoke lane: compile and run only, does NOT exercise record or replay

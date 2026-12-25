@@ -6,14 +6,14 @@
 //! many times, optionally on several threads at once (each with its own
 //! recording), and prints how many points were checked per boundary class and
 //! how many did not match. It never retries a point. Run it with
-//! `CHRONOS_SOAK_RUNS=<n> CHRONOS_SOAK_THREADS=<t> cargo test --test a5_strict_replay soak -- --ignored --nocapture`.
+//! `CHRONOS_SOAK_RUNS=<n> CHRONOS_SOAK_THREADS=<t> cargo test --test replay_soak soak -- --ignored --nocapture`.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::example;
 use chronos_record::{BoundaryClass, FidelityReport, Recorder, VerifyMode, VerifyOptions};
+use common::example;
 use std::collections::BTreeMap;
 
 const FIXTURES: [(&str, &str, u64); 4] = [

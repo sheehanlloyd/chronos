@@ -53,6 +53,6 @@
     "points_checked": 4158,
     "retries": 0
   },
-  "test": "b2_obs_state_engine::recording_matches_the_table_at_every_named_point",
+  "test": "obs_state_engine::recording_matches_the_table_at_every_named_point",
   "total_steps": 4157
 }

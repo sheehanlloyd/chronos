@@ -1,5 +1,5 @@
 {
-  "test": "replay_fidelity::gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it",
+  "test": "replay_fidelity::intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it",
   "environment": {
     "arch": "aarch64",
     "kernel": "6.8.0-155-generic",

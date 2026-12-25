@@ -14,6 +14,6 @@
   "last_live_step": 6466,
   "read_at_terminal_point": "no live state at step 6467: the program exited there with status 0",
   "syscall_steps": 5,
-  "test": "b2_obs_state_engine::recording_to_exit_ends_at_a_terminal_point_with_the_known_exit_code",
+  "test": "obs_state_engine::recording_to_exit_ends_at_a_terminal_point_with_the_known_exit_code",
   "total_steps": 6467
 }

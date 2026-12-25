@@ -147,9 +147,9 @@ fn recording_matches_the_table_at_every_named_point() {
     leaks.finish().expect("no process left behind");
 
     write_evidence(
-        "b2/obs_state_table.json",
+        "obs_state/obs_state_table.json",
         &serde_json::json!({
-            "test": "b2_obs_state_engine::recording_matches_the_table_at_every_named_point",
+            "test": "obs_state_engine::recording_matches_the_table_at_every_named_point",
             "environment": environment_note(),
             "total_steps": report.total_steps,
             "arrivals_observed": report.arrivals_checked,
@@ -217,7 +217,7 @@ fn points_at_and_next_to_checkpoint_boundaries_match_the_table() {
     // interval between 16 and 256 that would put a checkpoint exactly at,
     // one step after, or one step before the arrival's step in the
     // baseline recording. A recording made with another interval can be a
-    // step or two shorter (see b1_step_count.rs in chronos-record), so the
+    // step or two shorter (see step_count.rs in chronos-record), so the
     // arrival's class is read from the new recording, and the next
     // candidate is tried if the arrival did not land where intended. Every
     // recording made on the way must agree with the table.
@@ -317,9 +317,9 @@ fn points_at_and_next_to_checkpoint_boundaries_match_the_table() {
         }));
     }
     write_evidence(
-        "b2/obs_state_checkpoint_boundaries.json",
+        "obs_state/obs_state_checkpoint_boundaries.json",
         &serde_json::json!({
-            "test": "b2_obs_state_engine::points_at_and_next_to_checkpoint_boundaries_match_the_table",
+            "test": "obs_state_engine::points_at_and_next_to_checkpoint_boundaries_match_the_table",
             "environment": environment_note(),
             "runs": evidence,
         }),
@@ -398,9 +398,9 @@ fn real_damage_to_each_observed_field_is_caught() {
         );
     }
     write_evidence(
-        "b2/obs_state_mutations.json",
+        "obs_state/obs_state_mutations.json",
         &serde_json::json!({
-            "test": "b2_obs_state_engine::real_damage_to_each_observed_field_is_caught",
+            "test": "obs_state_engine::real_damage_to_each_observed_field_is_caught",
             "environment": environment_note(),
             "kind": "engine fault (real damage to the replayed process)",
             "mutations": rows.len(),
@@ -476,9 +476,9 @@ fn comparator_self_test_reports_exactly_the_changed_field() {
         tried.len()
     );
     write_evidence(
-        "b2/obs_state_comparator_self_test.json",
+        "obs_state/obs_state_comparator_self_test.json",
         &serde_json::json!({
-            "test": "b2_obs_state_engine::comparator_self_test_reports_exactly_the_changed_field",
+            "test": "obs_state_engine::comparator_self_test_reports_exactly_the_changed_field",
             "environment": environment_note(),
             "kind": "comparator self-test, not engine fault",
             "fields_changed": tried,
@@ -575,9 +575,9 @@ fn recording_to_exit_ends_at_a_terminal_point_with_the_known_exit_code() {
     session.close().expect("close");
     leaks.finish().expect("no process left behind");
     write_evidence(
-        "b2/obs_state_terminal.json",
+        "obs_state/obs_state_terminal.json",
         &serde_json::json!({
-            "test": "b2_obs_state_engine::recording_to_exit_ends_at_a_terminal_point_with_the_known_exit_code",
+            "test": "obs_state_engine::recording_to_exit_ends_at_a_terminal_point_with_the_known_exit_code",
             "environment": environment_note(),
             "total_steps": total,
             "exit_code": stats.exit_code,

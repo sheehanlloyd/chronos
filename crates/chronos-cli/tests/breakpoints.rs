@@ -8,10 +8,10 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod c_common;
+mod common;
 
-use c_common::{brk, err, live, local, ok};
 use chronos_server::{BreakTarget, Command, DebugBackend, ErrorCode, Status, StopReason};
+use common::{brk, err, live, local, ok};
 
 const FILE: &str = "loop_counter.c";
 

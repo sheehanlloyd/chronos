@@ -6,10 +6,10 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::example;
 use chronos_record::{ContinueOutcome, FaultPlan, RecordError, RecordOptions, Recorder};
+use common::example;
 
 /// The line of `/* POINT: name */` in examples/obs_state.c.
 fn point_line(name: &str) -> u64 {

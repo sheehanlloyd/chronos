@@ -108,7 +108,7 @@ roughly 10 to 20 times slower than the host runs its own:
 - building Rust inside the guest: tens of minutes;
 - the strict replay tests (`chronos-record`, `replay_fidelity`): about 6
   minutes;
-- the observation tests (`chronos-tests`, `b2_obs_state_engine`): about 10
+- the observation tests (`chronos-tests`, `obs_state_engine`): about 10
   minutes.
 
 The numbers behind these are in [EVIDENCE.md](EVIDENCE.md).
