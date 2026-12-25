@@ -1,0 +1,28 @@
+{
+  "test": "replay_fidelity::strict_every_point_exit_code",
+  "fixture": "exit_code",
+  "mode": "strict",
+  "stride": 1,
+  "boundaries_included": true,
+  "attempts_per_point": 1,
+  "total_steps": 20,
+  "final_point": "terminal (exit status 7)",
+  "checkpoints": 1,
+  "checkpoint_interval": 64,
+  "timer_reads": 0,
+  "syscall_steps": 0,
+  "points_checked": 21,
+  "points_by_boundary": {
+    "start": 1,
+    "checkpoint": 0,
+    "before_checkpoint": 0,
+    "after_checkpoint": 1,
+    "interior": 18,
+    "final": 1
+  },
+  "mismatching_fields": 0,
+  "acquisition_errors": 0,
+  "failed_points": 0,
+  "retries": 0,
+  "strict_pass": true
+}

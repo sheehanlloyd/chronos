@@ -1,0 +1,28 @@
+{
+  "test": "replay_fidelity::strict_every_point_recursion",
+  "fixture": "recursion",
+  "mode": "strict",
+  "stride": 1,
+  "boundaries_included": true,
+  "attempts_per_point": 1,
+  "total_steps": 101,
+  "final_point": "live (stop location)",
+  "checkpoints": 2,
+  "checkpoint_interval": 64,
+  "timer_reads": 0,
+  "syscall_steps": 0,
+  "points_checked": 102,
+  "points_by_boundary": {
+    "start": 1,
+    "checkpoint": 1,
+    "before_checkpoint": 1,
+    "after_checkpoint": 2,
+    "interior": 96,
+    "final": 1
+  },
+  "mismatching_fields": 0,
+  "acquisition_errors": 0,
+  "failed_points": 0,
+  "retries": 0,
+  "strict_pass": true
+}

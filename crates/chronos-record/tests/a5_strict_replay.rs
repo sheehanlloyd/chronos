@@ -1,11 +1,11 @@
-//! Strict replay verification of the supported fixtures: every execution point,
-//! checkpoint boundaries included, one attempt per point, no retries.
+//! Repeated strict replay verification, as a measurement.
 //!
-//! `strict_every_point_*` are the gate. `soak` is the measurement behind the
-//! numbers in docs/ENGINE_CONTRACT.md: it repeats the strict pass many times,
-//! optionally on several threads at once (each with its own recording), and
-//! prints how many points were checked per boundary class and how many did not
-//! match. Run it with
+//! The required strict gate is `replay_fidelity.rs` (every fixture, every
+//! point, one attempt). This file holds only `soak`, the measurement behind
+//! the numbers in docs/ENGINE_CONTRACT.md: it repeats the same strict pass
+//! many times, optionally on several threads at once (each with its own
+//! recording), and prints how many points were checked per boundary class and
+//! how many did not match. It never retries a point. Run it with
 //! `CHRONOS_SOAK_RUNS=<n> CHRONOS_SOAK_THREADS=<t> cargo test --test a5_strict_replay soak -- --ignored --nocapture`.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -34,63 +34,6 @@ fn strict_pass(name: &str, file: &str, line: u64) -> (u64, FidelityReport) {
         })
         .unwrap_or_else(|e| panic!("verify {name}: {e}"));
     (rec.total_steps(), report)
-}
-
-fn gate(index: usize) {
-    let (name, file, line) = FIXTURES[index];
-    let (total, report) = strict_pass(name, file, line);
-    assert_eq!(
-        report.points_checked,
-        total + 1,
-        "{name}: every point checked"
-    );
-    assert_eq!(report.retries, 0);
-    assert!(
-        report.passed(),
-        "{name}: strict replay verification failed: {} mismatching fields, {} acquisition errors, \
-         first: {:?} {:?}",
-        report.mismatches.len(),
-        report.acquisition_errors.len(),
-        report.mismatches.first(),
-        report.acquisition_errors.first()
-    );
-    // The boundary classes are all represented (these recordings span several
-    // checkpoints), so the pass is not vacuous at checkpoint steps.
-    if total > 200 {
-        for class in [
-            BoundaryClass::Start,
-            BoundaryClass::Checkpoint,
-            BoundaryClass::BeforeCheckpoint,
-            BoundaryClass::AfterCheckpoint,
-            BoundaryClass::Interior,
-            BoundaryClass::Final,
-        ] {
-            assert!(
-                report.by_boundary.get(&class).copied().unwrap_or(0) >= 1,
-                "{name}: no {class:?} point was checked"
-            );
-        }
-    }
-}
-
-#[test]
-fn strict_every_point_loop_counter() {
-    gate(0);
-}
-
-#[test]
-fn strict_every_point_recursion() {
-    gate(1);
-}
-
-#[test]
-fn strict_every_point_counter_read() {
-    gate(2);
-}
-
-#[test]
-fn strict_every_point_use_after_free() {
-    gate(3);
 }
 
 #[derive(Default)]

@@ -1,0 +1,28 @@
+{
+  "test": "replay_fidelity::strict_every_point_counter_read",
+  "fixture": "counter_read",
+  "mode": "strict",
+  "stride": 1,
+  "boundaries_included": true,
+  "attempts_per_point": 1,
+  "total_steps": 8,
+  "final_point": "live (stop location)",
+  "checkpoints": 1,
+  "checkpoint_interval": 64,
+  "timer_reads": 1,
+  "syscall_steps": 0,
+  "points_checked": 9,
+  "points_by_boundary": {
+    "start": 1,
+    "checkpoint": 0,
+    "before_checkpoint": 0,
+    "after_checkpoint": 1,
+    "interior": 6,
+    "final": 1
+  },
+  "mismatching_fields": 0,
+  "acquisition_errors": 0,
+  "failed_points": 0,
+  "retries": 0,
+  "strict_pass": true
+}
