@@ -2,7 +2,7 @@
 #
 # `make verify` runs every check on an AArch64 Linux machine. It is a fixed
 # list of named lanes (VERIFY_LANES below); each lane is its own target, so a
-# lane can be run alone, and CI runs them as separate steps.
+# lane can be run alone, and the CI workflow lists them as separate steps.
 #
 # Every lane writes its full output to $(EVIDENCE_DIR)/<lane>.log as well as to
 # the terminal.
