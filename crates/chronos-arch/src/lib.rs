@@ -17,12 +17,14 @@
 //!   `NT_PRSTATUS` exactly (272 bytes); see [`regs`].
 #![warn(missing_docs)]
 
-// A broken binary on the wrong architecture is worse than a clear build failure.
-#[cfg(not(target_arch = "aarch64"))]
+// A broken binary on the wrong platform is worse than a clear build failure.
+// The check is on both the architecture and the operating system: macOS on
+// Apple Silicon is AArch64 too, but has no Linux ptrace.
+#[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]
 compile_error!(
-    "Chronos targets AArch64 (ARM64) Linux only. There is no PTRACE_GETREGS, no 0xCC \
-     breakpoint, and no RIP on this project's target. Build on an aarch64-unknown-linux \
-     host (see README)."
+    "Chronos needs Linux on AArch64 (ARM64) and cannot be built for this target; macOS on \
+     Apple Silicon is not supported directly, so build and run Chronos inside a Linux ARM64 \
+     virtual machine (see the Linux ARM64 VM section of README.md)."
 );
 
 pub mod addr;
