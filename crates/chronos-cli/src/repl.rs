@@ -195,14 +195,35 @@ fn print_source(file: &str, center: u64) {
         return;
     };
     let lines: Vec<&str> = text.lines().collect();
-    let start = center.saturating_sub(3).max(1);
-    let end = (center + 3).min(lines.len() as u64);
-    for n in start..=end {
+    for n in source_window(center, lines.len() as u64) {
         let marker = if n == center { "=>" } else { "  " };
         if let Some(l) = lines.get((n - 1) as usize) {
             println!("{marker} {n:>4}  {l}");
         }
     }
+}
+
+/// The line numbers `list` shows around `center` in a file of `line_count`
+/// lines: three either side, clipped to the file. Empty when `center` is past
+/// the end; `center` is whatever number the user typed.
+fn source_window(center: u64, line_count: u64) -> std::ops::RangeInclusive<u64> {
+    let start = center.saturating_sub(3).max(1);
+    let end = center.saturating_add(3).min(line_count);
+    start..=end
+}
+
+/// The most 64-bit words one `x/<n>` reads.
+const MAX_EXAMINE_WORDS: usize = 4096;
+
+/// The byte length of an `x/<n>` read, refusing a count the command will not
+/// read in one go.
+fn examine_len(words: usize) -> Result<usize> {
+    if words > MAX_EXAMINE_WORDS {
+        return Err(anyhow!(
+            "x/<n> reads at most {MAX_EXAMINE_WORDS} words at a time"
+        ));
+    }
+    Ok(words * 8)
 }
 
 fn cmd_continue(inf: &mut Inferior) -> Result<()> {
@@ -345,7 +366,7 @@ fn cmd_examine(inf: &Inferior, cmd: &str, rest: &[&str]) -> Result<()> {
         .unwrap_or(1);
     let operand = rest.first().ok_or_else(|| anyhow!("usage: x/<n> <addr>"))?;
     let addr = parse_addr(inf, operand)?;
-    let bytes = inf.read_mem(addr, n * 8)?;
+    let bytes = inf.read_mem(addr, examine_len(n)?)?;
     println!("{}", format_examine(addr.raw(), &bytes));
     Ok(())
 }
@@ -397,5 +418,34 @@ fn source_suffix(inf: &Inferior, addr: VirtAddr) -> String {
             row.line
         ),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_window_is_clipped_and_never_overflows() {
+        assert_eq!(source_window(10, 100), 7..=13);
+        assert_eq!(source_window(1, 100), 1..=4);
+        assert_eq!(source_window(0, 100), 1..=3);
+        assert_eq!(source_window(99, 100), 96..=100);
+        // Past the end of the file, up to the largest number that parses.
+        assert!(source_window(500, 100).is_empty());
+        assert!(source_window(u64::MAX, 100).is_empty());
+        assert!(source_window(u64::MAX - 1, u64::MAX).contains(&u64::MAX));
+    }
+
+    #[test]
+    fn examine_count_is_bounded() {
+        assert_eq!(examine_len(0).unwrap(), 0);
+        assert_eq!(examine_len(1).unwrap(), 8);
+        assert_eq!(
+            examine_len(MAX_EXAMINE_WORDS).unwrap(),
+            8 * MAX_EXAMINE_WORDS
+        );
+        assert!(examine_len(MAX_EXAMINE_WORDS + 1).is_err());
+        assert!(examine_len(usize::MAX).is_err());
     }
 }
