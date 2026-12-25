@@ -35,8 +35,8 @@ release, platform vendor `QEMU`, CPU implementer `0x00`, which is QEMU's
 software CPU model). A guest cannot see the machine underneath it, so the
 x86_64 host is stated in the benchmark reports through `--environment`.
 
-The guest was shared with one other user while these ran. That cannot change
-a pass or fail, but it adds noise to every timing.
+Nothing else was running in the guest while these ran, except where a run is
+described as started alongside another.
 
 ## The engine interface the tools use
 
@@ -74,20 +74,20 @@ cargo test -p chronos-record --test replay_fidelity -- --nocapture
 ```
 
 **Last observed result (emulated).** 13 passed, 0 failed, 1 ignored (the
-diagnostic); 338 s for the test binary. Raw: `evidence/strict/*.json`.
+diagnostic); 298 s for the test binary. Raw: `evidence/strict/*.json`.
 
 | Fixture | Steps | Checkpoints | Points checked | start | checkpoint | before | after | interior | final | Mismatching fields | Acquisition errors | Retries |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `loop_counter` | 1,006 | 16 | 1,007 | 1 | 15 | 15 | 16 | 959 | 1 | 0 | 0 | 0 |
 | `recursion` | 101 | 2 | 102 | 1 | 1 | 1 | 2 | 96 | 1 | 0 | 0 | 0 |
 | `counter_read` | 8 | 1 | 9 | 1 | 0 | 0 | 1 | 6 | 1 | 0 | 0 | 0 |
-| `use_after_free` | 1,824 | 29 | 1,825 | 1 | 28 | 28 | 29 | 1,738 | 1 | 0 | 0 | 0 |
-| `obs_state` | 4,160 | 66 | 4,161 | 1 | 64 | 65 | 65 | 3,965 | 1 | 0 | 0 | 0 |
-| `global_state` | 2,907 | 46 | 2,908 | 1 | 45 | 45 | 46 | 2,770 | 1 | 0 | 0 | 0 |
+| `use_after_free` | 1,821 | 29 | 1,822 | 1 | 28 | 28 | 29 | 1,735 | 1 | 0 | 0 | 0 |
+| `obs_state` | 4,157 | 65 | 4,158 | 1 | 64 | 64 | 65 | 3,963 | 1 | 0 | 0 | 0 |
+| `global_state` | 2,903 | 46 | 2,904 | 1 | 45 | 45 | 46 | 2,766 | 1 | 0 | 0 | 0 |
 | `cross_file` | 10 | 1 | 11 | 1 | 0 | 0 | 1 | 8 | 1 | 0 | 0 | 0 |
 | `same_name` | 19 | 1 | 20 | 1 | 0 | 0 | 1 | 17 | 1 | 0 | 0 | 0 |
 | `exit_code` | 20 | 1 | 21 | 1 | 0 | 0 | 1 | 18 | 1 | 0 | 0 | 0 |
-| **total** | **10,055** | **163** | **10,064** | **9** | **153** | **154** | **162** | **9,577** | **9** | **0** | **0** | **0** |
+| **total** | **10,045** | **162** | **10,054** | **9** | **153** | **153** | **162** | **9,568** | **9** | **0** | **0** | **0** |
 
 The number of points per class is asserted, not only printed: the test
 computes it independently from the checkpoint steps, requires the engine's
@@ -123,7 +123,7 @@ fixture:
 CHRONOS_DIAG_ATTEMPTS=3 cargo test -p chronos-record --test replay_fidelity diagnostic_retry_report -- --ignored --nocapture
 ```
 
-Last observed (emulated, run while the replay-lane stress pass below was also running): all nine fixtures, 10,064 points, 0 retries. Every point matched on its first attempt.
+Last observed (emulated, run while the replay-lane stress pass below was also running): all nine fixtures, 10,054 points, 0 retries. Every point matched on its first attempt.
 
 Repeated *strict* passes under load (no retries; a stress measurement, not a
 gate) are `a5_strict_replay.rs::soak`:
@@ -132,7 +132,7 @@ gate) are `a5_strict_replay.rs::soak`:
 CHRONOS_SOAK_RUNS=5 CHRONOS_SOAK_THREADS=4 cargo test -p chronos-record --test a5_strict_replay soak -- --ignored --nocapture
 ```
 
-Last observed (emulated, 2 runs on each of 4 threads, started while four replay-lane processes were also running, with a guest load average of about 9 on 4 cores): 23,544 points across `loop_counter`, `recursion`, `counter_read` and `use_after_free` (352 at a checkpoint, 352 just before one, 384 just after one), 0 mismatches, 0 acquisition errors.
+Last observed (emulated, 5 runs on each of 4 threads, started while four replay-lane processes were also running, with a guest load average of about 8 on 4 cores): 58,800 points across `loop_counter`, `recursion`, `counter_read` and `use_after_free` (880 at a checkpoint, 880 just before one, 960 just after one), 0 mismatches, 0 acquisition errors, 1,729 s.
 
 **Observed along the way.** Two recordings of the same fixture do not hold
 identical register values: in `loop_counter`, x5 (which the program never
@@ -167,15 +167,15 @@ cargo test -p chronos-tests --test b2_obs_state_engine -- --nocapture
 # here: CHRONOS_EVIDENCE_DIR=$PWD/evidence /opt/armvm/vm-test.sh -p chronos-tests --test b2_obs_state_engine -- --nocapture
 ```
 
-**Last observed result (emulated).** 7 passed, 0 failed; 601 s for
+**Last observed result (emulated).** 7 passed, 0 failed; 639 s for
 the test binary. Raw: `evidence/b2/*.json`.
 
-`recording_matches_the_table_at_every_named_point`: the recording is 4,160
+`recording_matches_the_table_at_every_named_point`: the recording is 4,157
 steps. All 62 arrivals in the table were found (9 single points, 48 loop
 iterations, 5 probe labels), and each was observed by two routes: breakpoint
 and forward continue from step 0, and a seek to the step from the end of the
 recording. 836 field comparisons, 0 disagreements. Strict verification of the
-same recording: 4,161 points, 0 mismatches, 0 acquisition errors, 0 retries.
+same recording: 4,158 points, 0 mismatches, 0 acquisition errors, 0 retries.
 
 Comparisons by field (both routes together):
 
@@ -191,13 +191,13 @@ Comparisons by field (both routes together):
 | N, Z, C, V | flags at probe labels | 10 each |
 
 Arrivals by the boundary class of their step, at the default checkpoint
-interval of 64: 58 interior, 1 at a checkpoint, 1 just before one, 1 just
+interval of 64: 57 interior, 2 at a checkpoint, 1 just before one, 1 just
 after one, 1 at the final step.
 
 `points_at_and_next_to_checkpoint_boundaries_match_the_table`: the fixture is
 recorded three more times with the checkpoint interval chosen so that a loop
-arrival falls exactly on a checkpoint step (interval 33, arrival `loop_body#9` at step 2145), one step before one
-(interval 29, arrival `loop_body#9` at step 2145) and one step after one (interval 233, arrival `loop_body#8` at step 2098). Each run observes all
+arrival falls exactly on a checkpoint step (interval 17, arrival `loop_body#9` at step 2142), one step before one
+(interval 16, arrival `loop_body#8` at step 2095) and one step after one (interval 149, arrival `loop_body#11` at step 2236). Each run observes all
 62 arrivals by both routes: 836 comparisons and 0 disagreements each. Strict
 verification is not repeated in this test.
 
@@ -206,21 +206,21 @@ verification is not repeated in this test.
 are not compared there.)
 
 `recording_to_exit_ends_at_a_terminal_point_with_the_known_exit_code`:
-recorded to exit, the recording is 6,472 steps and ends with exit
+recorded to exit, the recording is 6,467 steps and ends with exit
 code 0. At the terminal point `print` and the register read both return the
 typed "no live state" error, and the session holds no live process. One step
 earlier, `obs_global` prints the program's final value, 1756462706745837610.
 
 `a_disturbed_replay_fails_strict_verification`: with a bit of x0 flipped in
-the replay process at step 2080, strict verification fails, and step 2080 is
+the replay process at step 2078, strict verification fails, and step 2078 is
 the first differing step.
 
 ### Each observed field, damaged on purpose
 
 `real_damage_to_each_observed_field_is_caught` damages the replayed process
 for real, one field at a time, and requires the damage to be caught and
-attributed to that field. 14 of 14 were caught. All 14 damaged steps were
-interior steps; none was at a checkpoint boundary.
+attributed to that field. 14 of 14 were caught. Of the 14 damaged steps, 9 were
+interior steps, 3 were at a checkpoint step and 2 just before one.
 
 | Fields | How the damage is done | What catches it | Caught |
 |---|---|---|---|
@@ -286,7 +286,7 @@ cargo run -p chronos-fuzz -- --lane replay --curated --summary-json evidence/rep
 # here: /opt/armvm/vm-run.sh chronos-fuzz --lane replay --curated --verbose --summary-json evidence/replay/curated.json
 ```
 
-**Last observed result (emulated).** 12 of 12 seeds passed, 0 failed. 57,821 steps recorded in total (from 428 to 10,402 per program), 41 marked values compared, 57,833 points verified strictly: 12 start, 3,608 at a checkpoint, 3,608 just before one, 3,619 just after one, 46,974 interior, 12 final. 0 mismatching fields, 0 acquisition errors, 0 retries. Every kind of generated snippet occurs in at least 5 of the seeds. The run took 31 minutes, at the same time as the stress pass below (an earlier run on its own took 30 minutes). Raw: `evidence/replay/curated.json`.
+**Last observed result (emulated).** 12 of 12 seeds passed, 0 failed. 57,807 steps recorded in total (from 428 to 10,402 per program), 41 marked values compared, 57,819 points verified strictly: 12 start, 3,607 at a checkpoint, 3,607 just before one, 3,619 just after one, 46,962 interior, 12 final. 0 mismatching fields, 0 acquisition errors, 0 retries. Every kind of generated snippet occurs in at least 5 of the seeds. The run took 24 minutes, with nothing else running in the guest. Raw: `evidence/replay/curated.json`.
 
 **The lane can fail.** `fuzz/tests/b3_replay_engine.rs` runs the pinned seed
 11 through the real recorder (428 steps, 3 marks, 429 points verified), and
@@ -306,7 +306,7 @@ cargo run -p chronos-fuzz -- --lane replay --repro 11 --known-bad expected-mark 
 Each failure writes `replay-seed-<seed>/` with `case.c`, `artifact.json`
 (seed, failing stage, first differing step, expected and actual, compiler
 command, version, target and flags, rustc version, git commit) and
-`repro.txt`. Last observed (emulated): 2 passed, 0 failed, 55 s.
+`repro.txt`. Last observed (emulated): 2 passed, 0 failed, 62 s.
 A `standalone` known-bad mode also exists; it needs no engine.
 
 **Broader stress pass.** Seeds from 1000 upward, in four ranges at once: four `chronos-fuzz`
@@ -321,7 +321,7 @@ chronos-fuzz --lane replay --seed-range 1200..1300 --duration 3300 --summary-jso
 chronos-fuzz --lane replay --seed-range 1300..1400 --duration 1500 --summary-json evidence/replay/stress-1300.json
 ```
 
-**Last observed result (emulated).** 82 seeds ran (seeds 1000 to 1025, 1100 to 1120, 1200 to 1223, 1300 to 1310): 82 passed, 0 failed. 395,911 steps recorded, 333 marked values compared, 395,993 points verified strictly (24,289 at a checkpoint, 24,292 just before one, 24,370 just after one, 322,878 interior, 82 start, 82 final). 0 mismatching fields, 0 acquisition errors, 0 retries. Raw: `evidence/replay/stress-*.json`.
+**Last observed result (emulated).** 81 seeds ran (seeds 1000 to 1026, 1100 to 1121, 1200 to 1223, 1300 to 1307): 81 passed, 0 failed. 396,086 steps recorded, 331 marked values compared, 396,167 points verified strictly (24,299 at a checkpoint, 24,306 just before one, 24,376 just after one, 323,024 interior, 81 start, 81 final). 0 mismatching fields, 0 acquisition errors, 0 retries. Raw: `evidence/replay/stress-*.json`.
 
 The aim was a few hundred seeds. Under emulation strict verification costs
 about 25 ms per step, so this is what fitted in the time budgets above. Each
@@ -332,51 +332,55 @@ Limits: the lane compares one variable at a handful of lines per program,
 plus the registers strict verification covers. The generated programs are a
 narrow class by design; a pass says nothing about programs outside it.
 
-## Defect found: a system call takes two recorded steps
+## Defect found and fixed: a system call took two recorded steps
 
-**Test.** `crates/chronos-record/tests/b1_step_count.rs`. Five tests; three
-fail and are left failing as the record of the defect, two are controls and
-pass.
+**Test.** `crates/chronos-record/tests/b1_step_count.rs`. Six tests. Three of
+them failed before the fix and were kept as the record of the defect; they
+pass now, unchanged. Two are controls, and one was added with the fix (the
+same recording at checkpoint intervals 1, 2, 5, 7, 16 and 64).
 
 ```
 cargo test -p chronos-record --test b1_step_count -- --nocapture
 ```
 
-**Last observed result (emulated).** 2 passed, 3 failed (the three that describe the defect), 33 s.
+**Last observed result (emulated).** 6 passed, 0 failed, 120 s.
 
-**What happens.** The engine contract says step N is the state after exactly
-N completed instructions, and that a system call is one step. The recordings
-show otherwise: the point after every `svc` is recorded twice, with identical
-registers, and if a checkpoint happens to be taken at the first of the two,
-the second never arrives. This is what stepping over a system call looks like
-on arm64 (the kernel reports the system-call exit, and then takes the step
-trap at the next instruction before that instruction runs) with each of the
-two stops counted as a step. The stop codes themselves were not inspected
-here; the conclusion rests on the recorded program counters and registers.
+**What happened.** The engine contract says step N is the state after exactly
+N completed instructions, and that a system call is one step. Recordings
+showed otherwise: the point after every `svc` was recorded twice, with
+identical registers, and if a checkpoint happened to be taken at the first of
+the two, the second never arrived. The stop codes, read from the kernel while
+stepping `obs_state`, are: the step over the `svc` ends with `SIGTRAP`,
+`si_code` `SI_USER`, at the next instruction with `PSTATE.SS` clear (the step
+trap still pending); the next single-step ends with `SIGTRAP`, `TRAP_TRACE`,
+at the same PC with `PSTATE.SS` set, and no instruction has run. Each stop was
+counted as a step. Writing the registers re-arms the step, and taking a
+checkpoint writes them, which is why a checkpoint made the second stop
+disappear.
 
-| Observation | Result |
-|---|---|
-| `obs_state`, checkpoint every 64 (the default) | 4,160 steps, 3 system-call steps, and 3 points whose state is identical to the point before: steps 51, 1247, 1270, each right after a system call |
-| `obs_state`, checkpoint every 7 | 4,159 steps |
-| `obs_state`, checkpoint every 5 | 4,158 steps |
-| `use_after_free`, checkpoint every 64 and every 2 | 1,824 and 1,822 steps |
-| generated program, seed 5, checkpoint every 64, 32, 16, 7 | 6,210, 6,210, 6,209, 6,209 steps (measured once, with a test that is not kept because the two above cover it) |
-| `loop_counter` (no system call in the recorded region), every 64, 16, 5, 1 | same recording each time; no repeated point |
+**The fix.** Recording and replay take the pending step trap as part of the
+`svc` step, and require it to be a step trap with the PC unchanged
+(`finish_svc_step` in `crates/chronos-record/src/recorder.rs`).
 
-**What it does and does not affect.**
+| Observation | Before the fix | After the fix |
+|---|---|---|
+| `obs_state`, checkpoint every 64 (the default) | 4,160 steps, 3 system-call steps, and 3 points whose state is identical to the point before: steps 51, 1247, 1270, each right after a system call | 4,157 steps, 3 system-call steps, no repeated point |
+| `obs_state`, checkpoint every 7 | 4,159 steps | 4,157 steps |
+| `obs_state`, checkpoint every 5 | 4,158 steps | 4,157 steps |
+| `obs_state`, checkpoint every 1, 2, 16 | not measured | 4,157 steps each, and the same PC at every step as with every 64 |
+| `use_after_free`, checkpoint every 64 and every 2 | 1,824 and 1,822 steps | 1,821 and 1,821 steps |
+| generated program, seed 5, checkpoint every 64, 32, 16, 7 | 6,210, 6,210, 6,209, 6,209 steps (measured once, with a test that is not kept) | 6,207 steps with every 16 (the curated run); the other intervals were not re-run |
+| `loop_counter` (no system call in the recorded region), every 64, 16, 5, 1 | same recording each time; no repeated point | the same |
 
-- Replay is consistent with whichever recording was made. Every lane on this
-  page passed, including recordings in which a checkpoint did land right
-  after a system call (the replay lane records with a checkpoint every 16
-  steps). The strict result in B1 stands.
-- Step numbers are not instruction counts. Every step count on this page
-  includes one extra point per system call in the recorded region, unless a
-  checkpoint fell on it.
-- Step numbers are not comparable between recordings made with different
-  checkpoint settings.
-- It is not fixed here. The fix belongs in the engine's stepping (treat the
-  two stops of a single-stepped `svc` as one step) and changes step numbering
-  for every recording that contains a system call.
+**What it changes.**
+
+- Step numbers are instruction counts, and are comparable between recordings
+  made with different checkpoint settings.
+- Every recording that contains a system call is renumbered: each step after
+  a system call moves down by one per call before it. Every number on this
+  page was measured after the fix.
+- Replay was consistent with whichever recording was made before the fix and
+  is consistent now; the strict result in B1 did not depend on it.
 
 ## B4. Measurements
 
@@ -415,18 +419,18 @@ recorder plus three more that record the same fixture in a loop.
 
 | Run (all emulated) | Iterations | Steps | Recording time p50 | Steps/s p50 | Seek p50 / p95 | Reverse-continue, sparse p50 / p95 | Reverse-continue, dense p50 / p95 | Checkpoint processes | Their summed RSS | Debugger peak RSS | Cleanup |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `bench_short`, clean | 5 | 230 | 0.6 s | 408 | 56 ms / 129 ms (n=320) | 48 ms / 61 ms (n=5) | 50 ms / 95 ms (n=80) | 4 | 0.3 MB | 3.2 MB | clean: 0 processes left (5 of 5 iterations checked) |
-| `bench_short`, stress (4 recorders) | 5 | 230 | 0.3 s | 793 | 28 ms / 54 ms (n=320) | 23 ms / 34 ms (n=5) | 27 ms / 59 ms (n=80) | 4 | 0.3 MB | 3.2 MB | clean: 0 processes left (5 of 5 iterations checked) |
-| `bench_long`, clean | 2 | 327,727 | 408.8 s | 728 | 255 ms / 494 ms (n=64) | 51 ms / 75 ms (n=16) | 284 ms / 519 ms (n=32) | 641 | 50.1 MB | 82.0 MB | clean: 0 processes left (2 of 2 iterations checked) |
-| `bench_long`, stress (4 recorders) | 1 | 327,727 | 250.7 s | 1,307 | 142 ms / 369 ms (n=32) | 23 ms / 35 ms (n=8) | 278 ms / 366 ms (n=16) | 641 | 50.1 MB | 77.2 MB | clean: 0 processes left (1 of 1 iterations checked) |
+| `bench_short`, clean | 5 | 230 | 0.4 s | 538 | 39 ms / 67 ms (n=320) | 34 ms / 44 ms (n=5) | 37 ms / 67 ms (n=80) | 4 | 0.3 MB | 3.2 MB | clean: 0 processes left (5 of 5 iterations checked) |
+| `bench_short`, stress (4 recorders) | 5 | 230 | 0.3 s | 673 | 32 ms / 64 ms (n=320) | 30 ms / 37 ms (n=5) | 32 ms / 64 ms (n=80) | 4 | 0.3 MB | 3.2 MB | clean: 0 processes left (5 of 5 iterations checked) |
+| `bench_long`, clean | 2 | 327,727 | 475.6 s | 683 | 281 ms / 593 ms (n=64) | 55 ms / 76 ms (n=16) | 397 ms / 590 ms (n=32) | 641 | 50.1 MB | 77.2 MB | clean: 0 processes left (2 of 2 iterations checked) |
+| `bench_long`, stress (4 recorders) | 1 | 327,727 | 230.8 s | 1,420 | 260 ms / 476 ms (n=32) | 47 ms / 63 ms (n=8) | 176 ms / 380 ms (n=16) | 641 | 50.1 MB | 77.2 MB | clean: 0 processes left (1 of 1 iterations checked) |
 
 How to read the table:
 
 - **Seek and reverse-continue latency follow the distance from the nearest
   earlier checkpoint, not the length of the recording.** In the long clean run
-  a seek cost about 20 ms plus roughly 0.8 ms per replayed step: 22 ms for a
-  target 12 steps past a checkpoint, 498 ms for one 507 steps past
-  (`samples.csv`). The short and the long fixture differ mainly because their
+  a seek cost about 10 ms plus roughly 1 ms per replayed step: 21 ms and
+  26 ms for a target 12 steps past a checkpoint, 494 ms and 645 ms for one 507
+  steps past (`samples.csv`). The short and the long fixture differ mainly because their
   checkpoint intervals differ (64 and 512).
 - **Sparse against dense says little about sparseness here.** In `bench_long`
   the sparse line is reached every 40,963 steps. With a checkpoint every 512
@@ -434,10 +438,9 @@ How to read the table:
   those reverse-continues are cheap. The dense hits lie anywhere within an
   interval. `bench_short` has one sparse hit, so one sample per iteration.
 - **The stress runs were faster than the clean runs** for the measured
-  recorder: `bench_long` recorded at 1,307 steps/s with three other recorders
-  running and at 728 steps/s alone, and a repeat of the short clean run
-  straight after the stress run gave 558 steps/s where the committed clean run
-  has 408. Extra load does not make real hardware faster. The cause was not
+  recorder: `bench_long` recorded at 1,420 steps/s with three other recorders
+  running and at 683 steps/s alone, and `bench_short` at 673 steps/s and 538.
+  Extra load does not make real hardware faster. The cause was not
   established. It is one more reason to read these timings as the behaviour of
   the emulator and nothing else.
 - **Checkpoints are whole processes.** 641 were held for `bench_long` at
@@ -446,7 +449,7 @@ How to read the table:
 - **Cleanup.** After every iteration of every run, no process was left behind
   once the session was closed. After the stress runs the three load recorders
   and their targets were gone as well.
-- The long clean run's two recordings took 409 s and 450 s; with two
+- The long clean run's two recordings took 476 s and 480 s; with two
   iterations the p50 and p95 columns are just those two values.
 
 **NOT RUN:** any of this on real AArch64 hardware; `bench_long` with the
@@ -468,7 +471,7 @@ cargo test -p chronos-tests --test b2_obs_state_engine
 cargo test -p chronos-fuzz --test b3_replay_engine
 cargo run -p chronos-fuzz -- --lane replay --curated
 
-# the step-count defect (three of its five tests fail today; see "Defect found")
+# one step per instruction at every checkpoint interval (see "Defect found and fixed")
 cargo test -p chronos-record --test b1_step_count
 
 # diagnostic and stress (never a gate)

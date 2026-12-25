@@ -340,7 +340,7 @@ more, and measurement does not support either claim for the observed state:
 
 - `a5_strict_replay.rs::soak`, strict, stride 1, boundaries included, four
   threads each recording and verifying at the same time, five rounds:
-  58,860 points checked across `loop_counter`, `recursion`, `counter_read` and
+  58,800 points checked across `loop_counter`, `recursion`, `counter_read` and
   `use_after_free` (880 of them at checkpoint steps, 880 just before and
   960 just after one), 0 mismatches, 0 acquisition errors.
 - The same strict check run against the engine as it was before this contract
