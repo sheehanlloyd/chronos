@@ -121,7 +121,10 @@ impl Tracee {
             // SAFETY: async-signal-safe syscalls on pre-forked data.
             unsafe {
                 libc::personality(libc::ADDR_NO_RANDOMIZE as libc::c_ulong);
-                raw::traceme();
+                if raw::traceme() == -1 {
+                    // Never run the program untraced.
+                    libc::_exit(126);
+                }
                 libc::execvp(c_program.as_ptr(), argv.as_ptr());
                 // execvp only returns on failure.
                 libc::_exit(127);
