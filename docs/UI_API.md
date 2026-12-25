@@ -60,6 +60,12 @@ pub trait DebugBackend: Send + 'static {
     /// Called once, before the backend moves to its thread; must not touch the
     /// debug session.
     fn capabilities(&self) -> Capabilities;
+    /// Whether start() has slow work to do (default false).
+    fn startup(&self) -> bool;
+    /// One-time set-up on the backend thread (a live session records here).
+    fn start(&mut self);
+    /// A way to stop the backend's current long operation (default none).
+    fn interrupt(&self) -> Option<Interrupt>;
     fn state(&mut self) -> SessionState;
     fn sources(&mut self) -> Vec<SourceEntry>;
     /// `id` is untrusted. Anything that is not a listed id is `NotFound`.
@@ -82,7 +88,9 @@ pub enum Command {
 }
 ```
 
-All methods but `capabilities` run on one dedicated thread, one at a time.
+`capabilities`, `startup` and `interrupt` are called once before the backend
+moves to its thread. Everything else runs on that one thread, one call at a
+time, and the backend is dropped there.
 `chronos_server::SourceSet` implements the source-file rules above and is what
 a backend should use for `sources` / `source`.
 
@@ -99,19 +107,23 @@ a backend should use for `sources` / `source`.
   "stop_reason": StopReason | null, // null while initializing or failed
   "breakpoints": [ Breakpoint ]
 }
+// "exited": the session is at the point where the program had already exited.
+// "exit_code" is set, "pc" is "" and "location" is null: there is no process.
 
 // StopReason — an object tagged with "kind"
-{ "kind": "entry" }                              // first stop of a new session
+{ "kind": "entry" }                              // first stop of a new mock session (step 0)
 { "kind": "step" }                               // a step/next/stepi/finish finished (either direction)
 { "kind": "seek" }                               // a timeline seek landed here
 { "kind": "breakpoint", "breakpoint_id": 1 }     // stopped on that breakpoint (either direction)
-{ "kind": "end_of_recording" }                   // ran forward and the recording ran out
-{ "kind": "start_of_history" }                   // ran backward and reached the first recorded point
+{ "kind": "end_of_recording" }                   // nothing later to stop at: the session is at the final step
+{ "kind": "start_of_history" }                   // nothing earlier to stop at: the session is at step 0
 
 // Breakpoint
 { "id": 1, "source_id": "src-0" | null, "file": "loop_counter.c", "line": 7,
-  "addrs": ["0x...", "0x..."],      // every address the line maps to
-  "enabled": true, "hits": 3 }
+  "symbol": null | "main",          // set for a breakpoint on a function name (file "", line 0)
+  "addrs": ["0x...", "0x..."],      // every address the breakpoint covers
+  "enabled": true,
+  "hits": 100 }                     // points of the whole recording at this breakpoint
 
 // Capabilities — GET /api/capabilities (fixed for the session)
 { "backend": "mock" | "live",
@@ -129,23 +141,32 @@ a backend should use for `sources` / `source`.
     "source_id": "src-1" | null, "file": "recursion.c", "line": 9 } ] }
 
 // Locals — GET /api/locals?frame=0
-{ "seq": 4, "args": [Variable], "locals": [Variable] }
+{ "seq": 4, "available": true, "args": [Variable], "locals": [Variable] }
+// "available": false (with empty lists) when there is no process at this point
+// or no such frame.
 // Variable
 { "name": "n", "type": "int", "value": "5",
   "children": [ /* same shape, for struct fields / array elements; absent for scalars */ ] }
 
 // Registers — GET /api/registers
-{ "seq": 4,
+{ "seq": 4, "available": true,
   "gprs": [ { "name": "x0", "value": "0x0000000000000005" }, ... x0..x30 ],
   "sp": "0x...", "pc": "0x...", "pstate": { "raw": "0x60000000",
   "flags": { "n": false, "z": true, "c": true, "v": false } } }
+// "available": false when there is no process to read (exited point, failed
+// session): "gprs" is [], "sp", "pc" and "pstate.raw" are "". Zeros are never
+// sent in place of values that could not be read.
 
 // Timeline — GET /api/timeline (plus "seq"), and inside every StateUpdate
 { "recording": true,
   "current_step": 12345,            // execution point: steps since run start
   "total_steps": 98765,             // extent of the recording
   "checkpoints": [ { "id": 0, "step": 0 }, { "id": 1, "step": 10000 } ],
-  "hits": [ { "step": 4242, "breakpoint_id": 1 } ] }
+  "hits": [ { "step": 4242, "breakpoint_id": 1 } ] | null }
+// "hits": every recorded point at a breakpoint, in step order. [] means there
+// are none. null means they are not listed: the session has no recording, the
+// recording is longer than the engine keeps full per-step state for (about
+// 240,000 steps by default), or there are more than 5000 hits.
 
 // StateUpdate — the response to POST /api/command, and (with "type": "state")
 // every WebSocket message
@@ -160,6 +181,8 @@ a backend should use for `sources` / `source`.
 
 `seq` starts at 0 and grows by one each time the session state changes (every
 command that succeeds, and any failed command that still changed something).
+A session that has to start up first (the live backend) is `initializing` with
+`seq` 0; its first real state has `seq` 1.
 
 - A command response and the WebSocket push it causes carry the same `seq`.
 - Every read (`state`, `stack`, `locals`, `registers`, `timeline`) is stamped
@@ -193,16 +216,16 @@ command that succeeds, and any failed command that still changed something).
 
 | `cmd` | `arg` | What it does |
 |---|---|---|
-| `continue` | – | run forward to the next breakpoint, else to the end of the recording (`end_of_recording`) |
+| `continue` | – | run forward to the next breakpoint hit, else to the end of the recording (`end_of_recording`) |
 | `step` | – | one source line forward, into calls |
 | `next` | – | one source line forward, over calls |
 | `stepi` | – | one instruction forward |
 | `finish` | – | run forward until the current function returns |
-| `reverse_continue` | – | run backward to the previous breakpoint, else to the first recorded point (`start_of_history`) |
+| `reverse_continue` | – | run backward to the previous breakpoint hit, else to the first recorded point (`start_of_history`) |
 | `reverse_step` | – | one source line backward, into calls |
 | `reverse_next` | – | one source line backward, over calls |
 | `reverse_stepi` | – | one instruction backward |
-| `break` | `file:line` or a function name | add a breakpoint; `file` is a display name from `/api/sources` |
+| `break` | `file:line` or a function name | add a breakpoint; `file` is a display name from `/api/sources` (or any name the debug info knows) |
 | `delete` | breakpoint id | remove exactly that breakpoint |
 | `seek` | step number | jump to that step of the recording |
 
@@ -213,7 +236,63 @@ shows no control for it.
 | Backend | Verbs |
 |---|---|
 | mock | all of the above |
-| live (`chronos ui`) | all except `finish`. `next`/`reverse_next` currently behave like `step`/`reverse_step`, and `break` takes `file:line` only. |
+| live (`chronos ui`) | all except `finish` |
+
+Moving at an end of the recording is not an error. A forward move at the final
+step, or a backward move at step 0, succeeds, leaves the session where it is,
+and reports `end_of_recording` or `start_of_history`. A continue that hits no
+breakpoint goes to that end and reports the same; it is never reported as a
+breakpoint.
+
+### Breakpoints
+
+The backend's breakpoint list is the engine's list; nothing is kept beside it.
+
+- A hit means the PC at that point is one of the breakpoint's addresses: the
+  line is about to run.
+- `break file:line` on a line without code uses the next line in that file
+  that has code, and `Breakpoint.line` says which. No such line →
+  `invalid_argument`.
+- Adding a location that already has a breakpoint succeeds and returns the
+  state with the existing breakpoint: same id, no second entry.
+- A file name that fits more than one source file → `invalid_argument`, with
+  the candidates in the message. The display names from `/api/sources` are
+  never ambiguous.
+- `break <function>` (live): a breakpoint on the function's symbol, i.e. its
+  first instruction, before the prologue has run, so its parameters are not
+  yet readable at the stop. A live recording starts inside `main` after its
+  prologue, so a breakpoint on `main` has 0 hits. Unknown name →
+  `invalid_argument`. (The mock only knows `main` and treats it as line 3.)
+- `delete` removes the breakpoint from the engine. An id that is not set,
+  including one already deleted, is `unknown_breakpoint`. Ids are not reused.
+
+## The live session (`chronos ui <target>`)
+
+1. The address line is printed as soon as the server is bound. The target is
+   then recorded on the backend thread. Until that finishes, `GET /api/state`
+   and the WebSocket say `initializing` (`seq` 0), `GET /api/timeline` says
+   `recording: false`, and everything else that needs the session is refused
+   with `503 busy`.
+2. When recording ends the server pushes the first real state (`seq` 1):
+   - `stopped`, at the **final recorded point**, with stop reason
+     `end_of_recording`. By default recording stops at the last line of
+     `main` (`--stop file:line` picks another line).
+   - `exited` with `exit_code`, also at the final point, if the program
+     exited before reaching the stop line or `--to-exit` was given. There is
+     no process at that point: `pc` is `""`, registers and locals are
+     `available: false`, the stack is empty. One step back is a normal point.
+   - `failed`, with the engine's message in `error`, if the target could not
+     be recorded (refused because of what it imports, an unsupported event
+     such as a signal or a new thread, the step budget). Every command is then
+     `409 session_failed`. A session does not leave `failed`.
+3. `chronos ui` runs until SIGINT (Ctrl-C), SIGTERM or SIGHUP. It then
+   interrupts whatever the engine is doing, kills and reaps every process of
+   the session, and exits with status 0.
+
+The `chronos replay` REPL is built on the same session code: for the same
+`seek N`, its `where` line and `print` output give the same step, PC,
+file:line and values as this API (checked by
+`crates/chronos-cli/tests/c4_live_smoke.rs`).
 
 ## Errors
 
@@ -229,13 +308,23 @@ Branch on the code, not on the message.
 | `forbidden` | 403 | wrong `Host`, or an `Origin` that is not the server's own |
 | `not_found` | 404 | unknown source id, unknown `/api/` path |
 | `unknown_breakpoint` | 404 | `delete` of an id that is not set |
-| `out_of_range` | 409 | well-formed but outside the recording: seek past the end, stepping beyond either end, a line outside the file |
+| `out_of_range` | 409 | a `seek` to a step past the end of the recording |
 | `session_failed` | 409 | the session has failed; nothing can run |
-| `superseded` | 409 | a `seek` was replaced by a newer `seek` before it ran |
+| `no_live_state` | 409 | the operation needs a process and the program had already exited at this point |
+| `superseded` | 409 | a `seek` was replaced by a newer `seek` before it ran, or while it was running |
 | `too_large` | 413 | source file over 2 MiB |
 | `internal` | 500 | the backend thread is gone |
-| `unsupported` | 501 | the verb exists but this backend does not implement it |
-| `busy` | 503 | too many requests are waiting (sent with `Retry-After: 1`) |
+| `engine_error` | 500 | the engine could not carry out the command (replay did not reproduce the recording, a ptrace call failed); the session is still at its previous position |
+| `unsupported` | 501 | the verb exists but this backend does not implement it; also a replay that met an event the engine does not support |
+| `busy` | 503 | too many requests are waiting, or the session is still starting (sent with `Retry-After: 1`) |
+
+How the live backend maps engine errors (`chronos_record::RecordError`):
+`OutOfRange` → `out_of_range`; `NoSuchBreakpoint` → `unknown_breakpoint`;
+`NoCodeAt`, `AmbiguousFile`, `NoSuchSymbol` → `invalid_argument`;
+`Unsupported`, `Refused` → `unsupported`; `NoLiveState` → `no_live_state`;
+`Cancelled` → `superseded`; `Divergence`, `Replay` and lower-layer failures →
+`engine_error`. The message is always the engine's own. All of these leave the
+session at its previous position.
 
 A failed command does not change the session unless the state says otherwise;
 `delete` of an unknown id is an error, not a silent success.
@@ -249,6 +338,12 @@ A failed command does not change the session unless the state says otherwise;
   a newer `seek` is already waiting behind it with no other command in
   between, the older one is answered `409 superseded` and not run. Every seek
   therefore gets a definite answer, and only the newest position is replayed.
+- A `seek` that is already running when a newer one arrives (with no other
+  command queued between them) is interrupted: the live backend cancels the
+  engine's replay, the session stays at its previous acknowledged position,
+  and the older seek is answered `409 superseded`. (A replay normally covers
+  at most one checkpoint interval, 64 instructions, so this matters mostly
+  for recordings that have reached the checkpoint cap.)
 - The UI additionally keeps one seek in flight and remembers only the newest
   drag position. While dragging, the thumb follows the pointer; when the drag
   settles it shows `timeline.current_step` as acknowledged by the engine.
@@ -258,6 +353,8 @@ A failed command does not change the session unless the state says otherwise;
 - `backend: "mock"` → a "MOCK DATA" badge next to the logo, always.
 - `status: "failed"` → a red banner with `error`, a FAILED pill, empty panels,
   every control disabled. `initializing` → a "Starting the session..." banner.
+- `exited` → "exit code N" in place of the location; registers, variables and
+  stack say "unavailable: the program has exited at this point".
 - `stop_reason` in words next to the pill: "breakpoint 2 hit",
   "end of recording", "start of history", "step", "seek", "program entry".
 - Controls exist only for verbs in `Capabilities.verbs`; forward controls are

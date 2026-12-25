@@ -3,6 +3,10 @@ name = "chronos-cli"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "chronos_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "chronos"
 path = "src/main.rs"
@@ -20,3 +24,6 @@ anyhow = { workspace = true }
 rustyline = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

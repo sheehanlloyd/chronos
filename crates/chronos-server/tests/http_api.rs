@@ -5,14 +5,15 @@
 //! mean to).
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use chronos_server::mock::MockBackend;
 use chronos_server::{
-    Backlog, Capabilities, Command, CommandError, DebugBackend, Frame, LocalsResponse, Registers,
-    Server, ServerConfig, SessionState, SourceEntry, SourceError, SourceFile, Timeline, Verb,
+    Backlog, Capabilities, Command, CommandError, DebugBackend, ErrorCode, Frame, Interrupt,
+    LocalsResponse, Registers, Server, ServerConfig, SessionState, SourceEntry, SourceError,
+    SourceFile, Timeline, Verb,
 };
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -816,14 +817,13 @@ async fn invalid_requests_get_predictable_codes() {
             "invalid_argument",
         ),
         (r#"{"cmd":"step","arg":"3"}"#, 400, "invalid_argument"),
-        // Well-formed but outside the recording.
-        (r#"{"cmd":"seek","arg":"100000"}"#, 409, "out_of_range"),
         (
             r#"{"cmd":"break","arg":"loop_counter.c:500"}"#,
-            409,
-            "out_of_range",
+            400,
+            "invalid_argument",
         ),
-        (r#"{"cmd":"reverse_step"}"#, 409, "out_of_range"),
+        // Well-formed but outside the recording.
+        (r#"{"cmd":"seek","arg":"100000"}"#, 409, "out_of_range"),
         // Breakpoints that do not exist.
         (r#"{"cmd":"delete","arg":"99"}"#, 404, "unknown_breakpoint"),
         (r#"{"cmd":"delete","arg":"0"}"#, 404, "unknown_breakpoint"),
@@ -890,7 +890,12 @@ async fn continue_with_no_hit_reports_end_of_recording_not_a_breakpoint() {
     let id = update["state"]["breakpoints"][0]["id"].clone();
     let update = c.ok("continue", None).await;
     assert_eq!(update["state"]["stop_reason"]["kind"], "end_of_recording");
-    assert_eq!(update["state"]["breakpoints"][0]["hits"], 0);
+    // `hits` counts the hits in the whole recording, wherever the session is.
+    assert_eq!(update["state"]["breakpoints"][0]["hits"], 1);
+    assert_eq!(
+        update["timeline"]["hits"],
+        serde_json::json!([{ "step": 1, "breakpoint_id": id }])
+    );
 
     // Going back, the same breakpoint is a real hit and says which one.
     let update = c.ok("reverse_continue", None).await;
@@ -904,12 +909,23 @@ async fn continue_with_no_hit_reports_end_of_recording_not_a_breakpoint() {
     assert_eq!(update["state"]["stop_reason"]["kind"], "start_of_history");
     assert_eq!(update["timeline"]["current_step"], 0);
 
-    // At the end, more forward motion is an error, not a fake stop.
+    // A step back from the first point stays there and says so.
+    let update = c.ok("reverse_step", None).await;
+    assert_eq!(update["state"]["stop_reason"]["kind"], "start_of_history");
+    assert_eq!(update["timeline"]["current_step"], 0);
+
+    // At the end, more forward motion stays at the end and says so; it is
+    // never reported as a stop somewhere new.
     c.ok("continue", None).await; // stops at the line-4 breakpoint
-    c.ok("continue", None).await; // runs out of recording
-    let reply = c.command("continue", None).await;
-    assert_eq!(reply.status, 409);
-    assert_eq!(reply.error_code(), "out_of_range");
+    let end = c.ok("continue", None).await; // runs out of recording
+    for verb in ["continue", "step"] {
+        let update = c.ok(verb, None).await;
+        assert_eq!(update["state"]["stop_reason"]["kind"], "end_of_recording");
+        assert_eq!(
+            update["timeline"]["current_step"],
+            end["timeline"]["current_step"]
+        );
+    }
 }
 
 #[tokio::test]
@@ -921,7 +937,7 @@ async fn delete_removes_exactly_one_breakpoint() {
     assert_eq!(head["file"], "loop_counter.c");
     assert_eq!(head["source_id"], "mock-loop-counter");
     assert_eq!(head["line"], 6);
-    assert_eq!(head["hits"], 0);
+    assert_eq!(head["hits"], 101); // the loop head runs 101 times
     assert_eq!(head["addrs"].as_array().expect("addrs").len(), 2);
     let update = c.ok("break", Some("loop_counter.c:7")).await;
     let body = update["state"]["breakpoints"][1].clone();
@@ -1162,4 +1178,286 @@ async fn the_backlog_is_bounded_and_overflow_is_refused_with_busy() {
     assert_eq!(timeline["current_step"], 2);
     assert_eq!(timeline["seq"], 2);
     assert!(backlog.is_empty());
+}
+
+// ------------------------------------------- start-up, interrupt, shutdown
+
+/// A mock with the three hooks a live session uses: a start phase the test
+/// holds open, an interrupt that a blocked seek obeys, and a record of the
+/// thread it was dropped on.
+struct Staged {
+    inner: MockBackend,
+    startup: bool,
+    start_release: mpsc::Receiver<()>,
+    /// When set, a seek blocks until it is interrupted or released.
+    hold_seeks: Arc<AtomicBool>,
+    seek_entered: mpsc::Sender<u64>,
+    seek_release: mpsc::Receiver<()>,
+    interrupted: Arc<AtomicBool>,
+    interrupts: Arc<AtomicUsize>,
+    dropped_on: Arc<Mutex<Option<String>>>,
+}
+
+struct Stage {
+    start_release: mpsc::Sender<()>,
+    hold_seeks: Arc<AtomicBool>,
+    seek_entered: mpsc::Receiver<u64>,
+    seek_release: mpsc::Sender<()>,
+    interrupts: Arc<AtomicUsize>,
+    dropped_on: Arc<Mutex<Option<String>>>,
+}
+
+impl Stage {
+    /// Wait until a seek is blocked inside the backend; returns its step.
+    async fn seek_entered(&self) -> u64 {
+        for _ in 0..500 {
+            if let Ok(step) = self.seek_entered.try_recv() {
+                return step;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no seek reached the backend");
+    }
+}
+
+fn staged(startup: bool) -> (Staged, Stage) {
+    let (start_tx, start_rx) = mpsc::channel();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let hold_seeks = Arc::new(AtomicBool::new(false));
+    let interrupts = Arc::new(AtomicUsize::new(0));
+    let dropped_on = Arc::new(Mutex::new(None));
+    (
+        Staged {
+            inner: MockBackend::new(),
+            startup,
+            start_release: start_rx,
+            hold_seeks: Arc::clone(&hold_seeks),
+            seek_entered: entered_tx,
+            seek_release: release_rx,
+            interrupted: Arc::new(AtomicBool::new(false)),
+            interrupts: Arc::clone(&interrupts),
+            dropped_on: Arc::clone(&dropped_on),
+        },
+        Stage {
+            start_release: start_tx,
+            hold_seeks,
+            seek_entered: entered_rx,
+            seek_release: release_tx,
+            interrupts,
+            dropped_on,
+        },
+    )
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let name = std::thread::current().name().unwrap_or("?").to_owned();
+        *self.dropped_on.lock().unwrap() = Some(name);
+    }
+}
+
+impl DebugBackend for Staged {
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+    fn startup(&self) -> bool {
+        self.startup
+    }
+    fn start(&mut self) {
+        // "Recording": blocks until the test lets it finish (or goes away).
+        let _ = self.start_release.recv();
+    }
+    fn interrupt(&self) -> Option<Interrupt> {
+        let flag = Arc::clone(&self.interrupted);
+        let count = Arc::clone(&self.interrupts);
+        Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            flag.store(true, Ordering::SeqCst);
+        }))
+    }
+    fn state(&mut self) -> SessionState {
+        self.inner.state()
+    }
+    fn sources(&mut self) -> Vec<SourceEntry> {
+        self.inner.sources()
+    }
+    fn source(&mut self, id: &str) -> Result<SourceFile, SourceError> {
+        self.inner.source(id)
+    }
+    fn stack(&mut self) -> Vec<Frame> {
+        self.inner.stack()
+    }
+    fn locals(&mut self, frame: usize) -> LocalsResponse {
+        self.inner.locals(frame)
+    }
+    fn registers(&mut self) -> Registers {
+        self.inner.registers()
+    }
+    fn timeline(&mut self) -> Timeline {
+        self.inner.timeline()
+    }
+    fn command(&mut self, cmd: Command) -> Result<SessionState, CommandError> {
+        // Like the live backend: an interrupt that arrived after the last
+        // operation finished is not meant for this one.
+        self.interrupted.store(false, Ordering::SeqCst);
+        if let Command::Seek(step) = cmd {
+            if self.hold_seeks.load(Ordering::SeqCst) {
+                let _ = self.seek_entered.send(step);
+                loop {
+                    if self.interrupted.swap(false, Ordering::SeqCst) {
+                        return Err(CommandError::new(
+                            ErrorCode::Superseded,
+                            format!("seek to step {step} was replaced by a newer seek"),
+                        ));
+                    }
+                    if self.seek_release.try_recv().is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        self.inner.command(cmd)
+    }
+}
+
+#[tokio::test]
+async fn a_starting_session_reports_initializing_then_announces_the_real_state() {
+    let (backend, stage) = staged(true);
+    let (c, _) = start_with(backend, ServerConfig::default()).await;
+
+    // While the backend is busy starting, state and timeline answer at once.
+    let state = c.get("/api/state").await.json();
+    assert_eq!(state["status"], "initializing");
+    assert_eq!(state["seq"], 0);
+    assert_eq!(state["stop_reason"], Value::Null);
+    assert_eq!(state["pc"], "");
+    let timeline = c.get("/api/timeline").await.json();
+    assert_eq!(timeline["recording"], false);
+    assert_eq!(timeline["hits"], Value::Null);
+    // Capabilities do not depend on the session.
+    assert_eq!(c.get("/api/capabilities").await.status, 200);
+    // Everything that needs the session is refused, not left hanging.
+    for path in [
+        "/api/stack",
+        "/api/locals",
+        "/api/registers",
+        "/api/sources",
+    ] {
+        let reply = c.get(path).await;
+        assert_eq!(reply.status, 503, "{path}");
+        assert_eq!(reply.error_code(), "busy", "{path}");
+    }
+    let reply = c.command("step", None).await;
+    assert_eq!(reply.status, 503);
+    assert_eq!(reply.error_code(), "busy");
+
+    // A WebSocket client first sees the initializing state...
+    let path = format!("/api/ws?token={}", c.token);
+    let (status, ws) = ws_connect(c.addr, &path, &[("Host", &c.host())]).await;
+    assert_eq!(status, 101);
+    let mut ws = ws.expect("socket");
+    let first = ws.next_json().await;
+    assert_eq!(first["seq"], 0);
+    assert_eq!(first["state"]["status"], "initializing");
+
+    // ...and is told when the session is ready, with seq 1.
+    stage.start_release.send(()).expect("backend is starting");
+    let ready = ws.next_json().await;
+    assert_eq!(ready["type"], "state");
+    assert_eq!(ready["seq"], 1);
+    assert_eq!(ready["state"]["status"], "stopped");
+    let state = c.get("/api/state").await.json();
+    assert_eq!(state["seq"], 1);
+    assert_eq!(state["status"], "stopped");
+    assert_eq!(c.get("/api/stack").await.status, 200);
+    assert_eq!(c.ok("step", None).await["seq"], 2);
+}
+
+#[tokio::test]
+async fn a_newer_seek_interrupts_the_one_that_is_running() {
+    let (backend, stage) = staged(false);
+    let (c, backlog) = start_with(backend, ServerConfig::default()).await;
+    stage.hold_seeks.store(true, Ordering::SeqCst);
+
+    let first = tokio::spawn({
+        let c = c.clone();
+        async move { c.command("seek", Some("10")).await }
+    });
+    assert_eq!(stage.seek_entered().await, 10);
+    let second = tokio::spawn({
+        let c = c.clone();
+        async move { c.command("seek", Some("20")).await }
+    });
+
+    // The running seek is told to stop and answers superseded...
+    let first = first.await.expect("first seek");
+    assert_eq!(first.status, 409, "{}", first.text());
+    assert_eq!(first.error_code(), "superseded");
+    assert_eq!(stage.interrupts.load(Ordering::SeqCst), 1);
+    // ...and the newer one runs.
+    assert_eq!(stage.seek_entered().await, 20);
+    stage.seek_release.send(()).expect("backend is waiting");
+    let second = second.await.expect("second seek");
+    assert_eq!(second.status, 200, "{}", second.text());
+    assert_eq!(second.json()["timeline"]["current_step"], 20);
+
+    // A seek is not interrupted when another command is queued behind it:
+    // that command was issued against the position the seek ends at.
+    let running = tokio::spawn({
+        let c = c.clone();
+        async move { c.command("seek", Some("30")).await }
+    });
+    assert_eq!(stage.seek_entered().await, 30);
+    let step = tokio::spawn({
+        let c = c.clone();
+        async move { c.command("step", None).await }
+    });
+    wait_backlog(&backlog, 1).await;
+    stage.hold_seeks.store(false, Ordering::SeqCst);
+    let later = tokio::spawn({
+        let c = c.clone();
+        async move { c.command("seek", Some("40")).await }
+    });
+    wait_backlog(&backlog, 2).await;
+    assert_eq!(stage.interrupts.load(Ordering::SeqCst), 1);
+    stage.seek_release.send(()).expect("backend is waiting");
+    assert_eq!(running.await.expect("seek 30").status, 200);
+    let step = step.await.expect("step");
+    assert_eq!(step.json()["timeline"]["current_step"], 31);
+    assert_eq!(
+        later.await.expect("seek 40").json()["timeline"]["current_step"],
+        40
+    );
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_the_backend_and_drops_it_on_its_own_thread() {
+    // Stopped while still starting: the hardest case, because the backend
+    // thread is in the middle of its slow set-up.
+    let (backend, stage) = staged(true);
+    let server = Server::bind(backend, None).await.expect("bind");
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server.serve_until(async {
+        let _ = stop_rx.await;
+    }));
+    stop_tx.send(()).expect("server is running");
+    // The interrupt is what lets a real recording stop; this stand-in is
+    // let go by hand once it has been asked.
+    for _ in 0..500 {
+        if stage.interrupts.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(stage.interrupts.load(Ordering::SeqCst), 1);
+    stage.start_release.send(()).expect("backend is starting");
+    serving.await.expect("serve task").expect("clean shutdown");
+    // serve_until returned only after the backend was dropped, and it was
+    // dropped by the thread that owned it.
+    assert_eq!(
+        stage.dropped_on.lock().unwrap().as_deref(),
+        Some("chronos-backend")
+    );
 }

@@ -352,6 +352,8 @@ body {
 .var-children { border-left: 1px solid var(--border); margin-left: 17px; }
 
 .empty-note { padding: 2px 12px; color: #4a5468; font-style: italic; font-size: 12px; }
+/* "Nothing to read here", as opposed to "read, and empty". */
+.empty-note.unavailable { color: #7b879c; grid-column: 1 / -1; list-style: none; cursor: default; }
 
 /* ----------------------------------------------------------- registers */
 

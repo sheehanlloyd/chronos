@@ -15,6 +15,18 @@
 //!   and a newer `seek` is already waiting behind it (with no other command
 //!   in between), the older one is answered with the `superseded` error
 //!   instead of being run. Only the latest scrub position costs a replay.
+//! - A `seek` that is already running when a newer one arrives (again with
+//!   no other command in between) is interrupted through the backend's
+//!   [`Interrupt`], if it has one. The backend answers it `superseded` and
+//!   stays at its previous position.
+//!
+//! # Start-up
+//!
+//! A backend whose [`DebugBackend::startup`] is true does its slow set-up in
+//! [`DebugBackend::start`], on the backend thread. Until that returns the
+//! handlers answer by themselves: state and timeline say `initializing`,
+//! everything else that needs the session is refused with `busy`. When it
+//! returns, `seq` becomes 1 and the real state is pushed.
 //!
 //! # Sequence numbers
 //!
@@ -24,7 +36,9 @@
 //! older than what it already shows.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 
@@ -43,9 +57,9 @@ use crate::auth::Access;
 use crate::types::{
     Capabilities, Command, CommandError, CommandRequest, ErrorBody, ErrorCode, LocalsResponse,
     Registers, SessionState, SourceError, SourceFile, SourcesResponse, StackResponse, Stamped,
-    StateUpdate, Timeline, Verb, WsPush,
+    StateUpdate, Status, Timeline, Verb, WsPush,
 };
-use crate::{DebugBackend, ServerError};
+use crate::{DebugBackend, Interrupt, ServerError};
 
 /// The only address the server ever binds. There is deliberately no option
 /// to change it.
@@ -119,6 +133,8 @@ enum PushError {
 struct QueueInner {
     items: VecDeque<Request>,
     closed: bool,
+    /// A `seek` has been handed to the backend thread and is not finished.
+    seek_running: bool,
 }
 
 /// Bounded FIFO between the async handlers and the backend thread.
@@ -126,17 +142,26 @@ struct Queue {
     inner: Mutex<QueueInner>,
     ready: Condvar,
     capacity: usize,
+    /// Stops the backend's current long operation, if the backend can.
+    interrupt: Option<Interrupt>,
 }
 
 impl Queue {
+    #[cfg(test)]
     fn new(capacity: usize) -> Self {
+        Self::with_interrupt(capacity, None)
+    }
+
+    fn with_interrupt(capacity: usize, interrupt: Option<Interrupt>) -> Self {
         Self {
             inner: Mutex::new(QueueInner {
                 items: VecDeque::new(),
                 closed: false,
+                seek_running: false,
             }),
             ready: Condvar::new(),
             capacity: capacity.max(1),
+            interrupt,
         }
     }
 
@@ -155,10 +180,28 @@ impl Queue {
         if inner.items.len() >= self.capacity {
             return Err(PushError::Full);
         }
+        // A newer seek makes the one that is running pointless, unless some
+        // other command is queued between them and depends on where it ends.
+        let supersedes_running = inner.seek_running
+            && is_seek(&req)
+            && !inner.items.iter().any(is_command)
+            && self.interrupt.is_some();
         inner.items.push_back(req);
+        if supersedes_running {
+            // Still under the lock, so the running seek cannot be marked
+            // finished (and another command started) before this lands.
+            if let Some(interrupt) = &self.interrupt {
+                interrupt();
+            }
+        }
         drop(inner);
         self.ready.notify_one();
         Ok(())
+    }
+
+    /// The backend thread finished the command it was given.
+    fn command_done(&self) {
+        self.lock().seek_running = false;
     }
 
     /// Take the next request to run, blocking while the queue is empty.
@@ -185,7 +228,10 @@ impl Queue {
                         format!("seek to step {step} was replaced by a newer seek"),
                     )));
                 }
-                other => return Some(other),
+                other => {
+                    inner.seek_running = is_seek(&other);
+                    return Some(other);
+                }
             }
         }
     }
@@ -199,6 +245,20 @@ impl Queue {
         drop(inner);
         self.ready.notify_all();
     }
+}
+
+fn is_command(req: &Request) -> bool {
+    matches!(req, Request::Command { .. })
+}
+
+fn is_seek(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Command {
+            cmd: Command::Seek(_),
+            ..
+        }
+    )
 }
 
 /// Whether a `seek` is waiting with no other command ahead of it. Reads may
@@ -258,6 +318,13 @@ impl ApiError {
         )
     }
 
+    fn starting() -> Self {
+        Self::new(
+            ErrorCode::Busy,
+            "the session is still starting; try again shortly",
+        )
+    }
+
     fn backend_gone() -> Self {
         Self::new(ErrorCode::Internal, "debug backend is no longer running")
     }
@@ -302,11 +369,40 @@ struct AppState {
     pushes: broadcast::Sender<String>,
     access: Arc<Access>,
     capabilities: Arc<Capabilities>,
+    /// True while the backend thread is inside [`DebugBackend::start`].
+    starting: Arc<AtomicBool>,
+}
+
+/// What a session that is still starting looks like. It has `seq` 0.
+fn initializing_update() -> StateUpdate {
+    StateUpdate {
+        seq: 0,
+        request_id: None,
+        state: SessionState {
+            status: Status::Initializing,
+            exit_code: None,
+            error: None,
+            pc: String::new(),
+            location: None,
+            stop_reason: None,
+            breakpoints: Vec::new(),
+        },
+        timeline: Timeline::none(),
+    }
 }
 
 impl AppState {
-    /// Queue one request for the backend thread and await the reply.
+    fn is_starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst)
+    }
+
+    /// Queue one request for the backend thread and await the reply. While
+    /// the session is starting the backend thread is busy recording, so the
+    /// request is refused instead of being left to wait.
     async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> Result<T, ApiError> {
+        if self.is_starting() {
+            return Err(ApiError::starting());
+        }
         let (tx, rx) = oneshot::channel();
         match self.queue.push(make(tx)) {
             Ok(()) => {}
@@ -325,12 +421,29 @@ fn backend_thread<B: DebugBackend>(
     mut backend: B,
     queue: Arc<Queue>,
     pushes: broadcast::Sender<String>,
+    starting: Arc<AtomicBool>,
 ) {
     let _close_on_exit = CloseOnDrop(Arc::clone(&queue));
     let mut seq: u64 = 0;
     // The last state that was pushed, to tell whether a failed command
     // nevertheless changed something (e.g. the session broke).
     let mut last_pushed: Option<(SessionState, Timeline)> = None;
+
+    if starting.load(Ordering::SeqCst) {
+        backend.start();
+        seq = 1;
+        let update = StateUpdate {
+            seq,
+            request_id: None,
+            state: backend.state(),
+            timeline: backend.timeline(),
+        };
+        last_pushed = Some((update.state.clone(), update.timeline.clone()));
+        // Clear the flag before pushing: a client that connects in between
+        // then reads the real state from the queue instead of missing it.
+        starting.store(false, Ordering::SeqCst);
+        broadcast_push(&pushes, &update, None);
+    }
 
     while let Some(req) = queue.pop() {
         match req {
@@ -395,6 +508,7 @@ fn backend_thread<B: DebugBackend>(
             } => {
                 let verb = cmd.verb();
                 let result = backend.command(cmd);
+                queue.command_done();
                 let state = match &result {
                     Ok(state) => state.clone(),
                     Err(_) => backend.state(),
@@ -411,7 +525,7 @@ fn backend_thread<B: DebugBackend>(
                         state: now.0.clone(),
                         timeline: now.1.clone(),
                     };
-                    broadcast_push(&pushes, &update, verb);
+                    broadcast_push(&pushes, &update, Some(verb));
                     last_pushed = Some(now);
                     let _ = reply.send(result.map(|_| update));
                 } else if let Err(err) = result {
@@ -424,12 +538,12 @@ fn backend_thread<B: DebugBackend>(
 }
 
 /// Serialize and fan out one WS push; failures only mean "no clients".
-fn broadcast_push(pushes: &broadcast::Sender<String>, update: &StateUpdate, verb: Verb) {
+fn broadcast_push(pushes: &broadcast::Sender<String>, update: &StateUpdate, verb: Option<Verb>) {
     match serde_json::to_string(&WsPush::State(update.clone())) {
         Ok(json) => {
             let receivers = pushes.send(json).unwrap_or(0);
             tracing::debug!(
-                verb = verb.as_str(),
+                verb = verb.map_or("start", Verb::as_str),
                 seq = update.seq,
                 receivers,
                 "broadcast state push"
@@ -499,6 +613,13 @@ async fn get_capabilities(State(app): State<AppState>) -> Json<Capabilities> {
 }
 
 async fn get_state(State(app): State<AppState>) -> Result<Json<Stamped<SessionState>>, ApiError> {
+    if app.is_starting() {
+        let update = initializing_update();
+        return Ok(Json(Stamped {
+            seq: update.seq,
+            body: update.state,
+        }));
+    }
     app.ask(Request::State).await.map(Json)
 }
 
@@ -547,6 +668,13 @@ async fn get_registers(State(app): State<AppState>) -> Result<Json<Stamped<Regis
 }
 
 async fn get_timeline(State(app): State<AppState>) -> Result<Json<Stamped<Timeline>>, ApiError> {
+    if app.is_starting() {
+        let update = initializing_update();
+        return Ok(Json(Stamped {
+            seq: update.seq,
+            body: update.timeline,
+        }));
+    }
     app.ask(Request::Timeline).await.map(Json)
 }
 
@@ -653,7 +781,11 @@ async fn ws_client(mut socket: WebSocket, app: AppState) {
 
 /// The current state as a `{"type":"state",...}` message.
 async fn snapshot_push(app: &AppState) -> Option<String> {
-    let update = app.ask(Request::Snapshot).await.ok()?;
+    let update = if app.is_starting() {
+        initializing_update()
+    } else {
+        app.ask(Request::Snapshot).await.ok()?
+    };
     serde_json::to_string(&WsPush::State(update)).ok()
 }
 
@@ -711,6 +843,7 @@ pub struct Server {
     addr: SocketAddr,
     access: Arc<Access>,
     queue: Arc<Queue>,
+    backend: thread::JoinHandle<()>,
 }
 
 /// Reports the number of requests waiting for the backend thread. See
@@ -766,13 +899,18 @@ impl Server {
         let access = Arc::new(Access::new(addr.port()).map_err(ServerError::Token)?);
 
         let capabilities = Arc::new(backend.capabilities());
-        let queue = Arc::new(Queue::new(config.queue_capacity));
+        let starting = Arc::new(AtomicBool::new(backend.startup()));
+        let queue = Arc::new(Queue::with_interrupt(
+            config.queue_capacity,
+            backend.interrupt(),
+        ));
         let (push_tx, _) = broadcast::channel(64);
         let thread_queue = Arc::clone(&queue);
         let thread_pushes = push_tx.clone();
-        thread::Builder::new()
+        let thread_starting = Arc::clone(&starting);
+        let backend_handle = thread::Builder::new()
             .name("chronos-backend".to_owned())
-            .spawn(move || backend_thread(backend, thread_queue, thread_pushes))
+            .spawn(move || backend_thread(backend, thread_queue, thread_pushes, thread_starting))
             .map_err(ServerError::BackendThread)?;
 
         let app = AppState {
@@ -781,6 +919,7 @@ impl Server {
             pushes: push_tx,
             access: Arc::clone(&access),
             capabilities,
+            starting,
         };
         let router = Router::new()
             .route("/api/capabilities", get(get_capabilities))
@@ -805,6 +944,7 @@ impl Server {
             addr,
             access,
             queue,
+            backend: backend_handle,
         })
     }
 
@@ -832,9 +972,39 @@ impl Server {
 
     /// Run the server until the process exits or the runtime is dropped.
     pub async fn serve(self) -> Result<(), ServerError> {
-        axum::serve(self.listener, self.router)
-            .await
-            .map_err(ServerError::Io)
+        self.serve_until(std::future::pending()).await
+    }
+
+    /// Run the server until `shutdown` completes (or serving fails), then
+    /// stop the backend and wait for it.
+    ///
+    /// Stopping means: no further requests are accepted, the backend's
+    /// current long operation is interrupted if it can be, and the backend
+    /// is dropped on its own thread, which is where a live session must
+    /// release the processes it holds. This returns only after that drop
+    /// has finished.
+    pub async fn serve_until(self, shutdown: impl Future<Output = ()>) -> Result<(), ServerError> {
+        let Self {
+            listener,
+            router,
+            queue,
+            backend,
+            ..
+        } = self;
+        let served = tokio::select! {
+            result = axum::serve(listener, router) => result.map_err(ServerError::Io),
+            () = shutdown => Ok(()),
+        };
+        queue.close();
+        if let Some(interrupt) = &queue.interrupt {
+            interrupt();
+        }
+        // The join blocks, so keep it off the async workers.
+        let joined = tokio::task::spawn_blocking(move || backend.join()).await;
+        if !matches!(joined, Ok(Ok(()))) {
+            tracing::error!("the backend thread did not shut down cleanly");
+        }
+        served
     }
 }
 

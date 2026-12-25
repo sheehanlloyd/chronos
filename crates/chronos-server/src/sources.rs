@@ -195,6 +195,21 @@ impl SourceSet {
         matches.next().is_none().then_some(first.id.as_str())
     }
 
+    /// A debug-info file name of the admitted file whose display name (as
+    /// listed by [`SourceSet::list`]) is `display`. This is how a file name
+    /// the UI shows is turned back into one the debug info knows, without
+    /// the client ever supplying a path. When the debug info spells the file
+    /// in several ways, the shortest spelling is returned (then the
+    /// alphabetically first), so the answer does not depend on map order.
+    pub fn debug_name_for_display(&self, display: &str) -> Option<&str> {
+        let index = self.entries.iter().position(|e| e.display == display)?;
+        self.by_debug_path
+            .iter()
+            .filter(|(_, &i)| i == index)
+            .map(|(name, _)| name.as_str())
+            .min_by_key(|name| (name.len(), *name))
+    }
+
     /// The display name for an id.
     pub fn display_for(&self, id: &str) -> Option<&str> {
         self.entry(id).map(|e| e.display.as_str())
@@ -315,6 +330,40 @@ mod tests {
 
     fn abs(p: &Path) -> String {
         p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn two_files_with_the_same_name_keep_separate_ids_and_map_back() {
+        let fx = fixture();
+        fs::create_dir_all(fx.root.join("left")).unwrap();
+        fs::create_dir_all(fx.root.join("right")).unwrap();
+        fs::write(fx.root.join("left/part.c"), "int left;\n").unwrap();
+        fs::write(fx.root.join("right/part.c"), "int right;\n").unwrap();
+        let left = abs(&fx.root.join("left/part.c"));
+        let right = abs(&fx.root.join("right/part.c"));
+        let set = SourceSet::build(
+            [left.as_str(), right.as_str()],
+            std::slice::from_ref(&fx.root),
+        );
+        let left_id = set.id_for(&left).expect("left id");
+        let right_id = set.id_for(&right).expect("right id");
+        assert_ne!(left_id, right_id);
+        assert_eq!(set.read(left_id).unwrap().lines, ["int left;"]);
+        assert_eq!(set.read(right_id).unwrap().lines, ["int right;"]);
+        // The base name alone does not pick one.
+        assert_eq!(set.id_for_basename("part.c"), None);
+        // A display name leads back to the debug-info name it came from.
+        assert_eq!(set.display_for(left_id), Some("left/part.c"));
+        assert_eq!(
+            set.debug_name_for_display("left/part.c"),
+            Some(left.as_str())
+        );
+        assert_eq!(
+            set.debug_name_for_display("right/part.c"),
+            Some(right.as_str())
+        );
+        assert_eq!(set.debug_name_for_display("part.c"), None);
+        assert_eq!(set.debug_name_for_display(&left), None);
     }
 
     #[test]
