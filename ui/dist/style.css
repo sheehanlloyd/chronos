@@ -126,6 +126,49 @@ body {
 .pill.recording { color: var(--danger);  border-color: #5d2628; background: #221012; }
 .pill.running   { color: var(--ok);      border-color: #23503d; background: #0e1e17; }
 .pill.exited    { color: var(--dim);     border-color: var(--border); background: var(--panel-2); }
+.pill.initializing { color: var(--reverse); border-color: #5d4523; background: #221a0d; }
+.pill.failed    { color: var(--danger);  border-color: #5d2628; background: #221012; }
+
+/* Why the target stopped. Running out of recording is called out so it is
+   never mistaken for a breakpoint hit. */
+#stop-reason { color: var(--dim); white-space: nowrap; }
+#stop-reason.stop-breakpoint { color: var(--danger); }
+#stop-reason.stop-end_of_recording,
+#stop-reason.stop-start_of_history { color: var(--reverse); }
+
+/* Shown whenever the page is fed by the mock backend, so a screenshot of
+   simulated data cannot pass for a real session. */
+#mock-badge {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 3px 9px;
+  border-radius: 4px;
+  color: #1a1204;
+  background: var(--reverse);
+  white-space: nowrap;
+}
+
+/* Session-level messages: failed session, missing token. */
+#banner {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#banner.error { color: var(--danger); background: #221012; border-bottom-color: #5d2628; }
+#banner.info  { color: var(--reverse); background: #221a0d; border-bottom-color: #5d4523; }
+
+[hidden] { display: none !important; }
+
+/* Panels that still show the previous stop while the new one loads. */
+#sidebar.stale { opacity: 0.55; }
+
+#tl-track.disabled { opacity: 0.45; cursor: not-allowed; }
+#tl-step.pending { opacity: 0.6; font-style: italic; }
 
 /* -------------------------------------------------------------- layout */
 
