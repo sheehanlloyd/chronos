@@ -1,4 +1,4 @@
-//! M4 line-table tests against the committed example binaries. Ground truth was
+//! Line-table tests against the committed example binaries. Ground truth was
 //! taken from `readelf --debug-dump=decodedline`.
 
 use chronos_arch::ModuleAddr;

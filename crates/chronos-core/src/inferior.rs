@@ -401,7 +401,7 @@ impl Inferior {
             match reason {
                 // A clone/fork/vfork event from the target itself means it is
                 // spawning a thread or process — multi-threaded targets are out of
-                // scope and rejected here rather than mishandled (SPEC §1). Chronos's
+                // scope and rejected here rather than mishandled. Chronos's
                 // own checkpoint injection does not go through this path.
                 StopReason::PtraceEvent {
                     event: PtraceEvent::Clone | PtraceEvent::Fork | PtraceEvent::Vfork,

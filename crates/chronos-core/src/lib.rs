@@ -1,6 +1,5 @@
 //! The Chronos debugger core: the inferior process model, software breakpoints,
-//! stepping, stop classification, and (in later milestones) unwinding and
-//! expression evaluation.
+//! stepping, stop classification, unwinding and expression evaluation.
 //!
 //! # Responsibilities
 //! - Own a launched target and its address translator ([`Inferior`]).

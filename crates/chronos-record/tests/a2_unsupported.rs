@@ -1,9 +1,9 @@
-//! A2: the supported-target contract is enforced, not assumed.
+//! The supported-target rules are enforced while recording.
 //!
 //! While recording, a step either completes one instruction or the recording is
 //! rejected with an error naming what happened. A signal delivered to the target
 //! and a process created by the target are the two cases shown here. The
-//! import-list refusals are covered too, with the claim they actually make.
+//! import-list refusals are covered too, with the wording of their messages.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 

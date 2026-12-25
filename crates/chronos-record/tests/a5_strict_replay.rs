@@ -1,7 +1,7 @@
 //! Repeated strict replay verification, as a measurement.
 //!
-//! The required strict gate is `replay_fidelity.rs` (every fixture, every
-//! point, one attempt). This file holds only `soak`, the measurement behind
+//! The strict test is `replay_fidelity.rs` (every fixture, every point, one
+//! attempt). This file holds only `soak`, the measurement behind
 //! the numbers in docs/ENGINE_CONTRACT.md: it repeats the same strict pass
 //! many times, optionally on several threads at once (each with its own
 //! recording), and prints how many points were checked per boundary class and
@@ -55,7 +55,7 @@ fn env_u64(name: &str, default: u64) -> u64 {
 }
 
 #[test]
-#[ignore = "measurement, not a gate: run explicitly with CHRONOS_SOAK_RUNS / CHRONOS_SOAK_THREADS"]
+#[ignore = "measurement: run explicitly with CHRONOS_SOAK_RUNS / CHRONOS_SOAK_THREADS"]
 fn soak() {
     let runs = env_u64("CHRONOS_SOAK_RUNS", 3);
     let threads = env_u64("CHRONOS_SOAK_THREADS", 1);

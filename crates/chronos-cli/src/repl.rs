@@ -1,6 +1,6 @@
-//! The interactive REPL. Commands grow with the milestones; M3 provides process
-//! control (breakpoints, stepping, registers, memory examine). M4/M5 add
-//! source-level and variable commands.
+//! The interactive REPL of the forward debugger: process control (breakpoints,
+//! stepping, registers, memory examine) plus source-level and variable
+//! commands.
 
 use crate::format::{format_examine, format_registers};
 use anyhow::{anyhow, Context, Result};

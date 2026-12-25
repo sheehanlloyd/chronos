@@ -1,4 +1,4 @@
-//! M5 acceptance (part 1): CFI-based backtraces against recursion.c.
+//! CFI-based backtraces against recursion.c.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 

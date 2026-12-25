@@ -1,4 +1,4 @@
-//! A1: the engine never reports a position it did not reach.
+//! The engine never reports a position it did not reach.
 //!
 //! Seeks have exact semantics (step 0 is the first recorded point, step N the
 //! state after N instructions, `total_steps()` the final point; anything beyond

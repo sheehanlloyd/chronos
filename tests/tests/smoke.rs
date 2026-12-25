@@ -1,6 +1,6 @@
 //! Smoke tests for the harness itself: the watchdog, the leak detector,
-//! the platform guard and the artifact locators. These must stay green
-//! before any milestone test can be trusted.
+//! the platform guard and the artifact locators. The other
+//! integration tests rely on them.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -156,7 +156,7 @@ fn hello_fixture_runs() {
 }
 
 /// chronos_binary() either resolves to a real file or fails with an
-/// actionable hint (the CLI may not be built yet in early milestones).
+/// actionable hint (the CLI may not be built yet).
 #[test]
 fn chronos_binary_lookup_is_actionable() {
     match chronos_binary() {

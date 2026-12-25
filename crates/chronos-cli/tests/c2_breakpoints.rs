@@ -1,4 +1,4 @@
-//! C2: the engine's breakpoint list is the only one.
+//! The engine's breakpoint list is the only one.
 //!
 //! Drives the live web backend ([`RecorderBackend`]) over a real recording
 //! and checks that what it reports is the engine's list, that deleting a

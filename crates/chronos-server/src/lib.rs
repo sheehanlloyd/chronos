@@ -1,4 +1,4 @@
-//! HTTP + WebSocket API and embedded web UI for chronos (SPEC §5 M7).
+//! HTTP + WebSocket API and embedded web UI for chronos.
 //!
 //! # Responsibility
 //!

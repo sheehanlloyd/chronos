@@ -1,4 +1,4 @@
-//! C3: what the live backend says about the session is what the engine did.
+//! What the live backend says about the session is what the engine did.
 //!
 //! Start-up, the exited point, a refused target, stop reasons, stepping over
 //! and into calls, and error codes, on real recordings.

@@ -1,4 +1,4 @@
-//! C4: one live smoke test through the official launcher.
+//! A live smoke test through the `chronos` launcher.
 //!
 //! Starts the real `chronos ui examples/build/loop_counter --port 0`, reads
 //! the tokenized URL it prints, and talks to it over real HTTP. The values it

@@ -1,4 +1,4 @@
-//! A3: budgets, cancellation and process lifetime.
+//! Budgets, cancellation and process lifetime.
 //!
 //! Every process the engine creates is a descendant of this test process, so
 //! "nothing leaked" is checked by walking `/proc` for descendants (zombies
