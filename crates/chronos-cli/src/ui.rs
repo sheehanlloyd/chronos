@@ -7,9 +7,11 @@
 use anyhow::{Context, Result};
 use chronos_record::Recorder;
 use chronos_server::{
-    Breakpoint, Command, Frame, Gpr, LocalsResponse, Location, Pstate, PstateFlags, Registers,
-    SessionState, SourceFile, Status, StopReason, Timeline, Variable,
+    BackendKind, BreakTarget, Breakpoint, Capabilities, Command, CommandError, ErrorCode, Frame,
+    Gpr, LocalsResponse, Location, Pstate, PstateFlags, Registers, SessionState, SourceEntry,
+    SourceError, SourceFile, SourceSet, Status, StopReason, Timeline, Variable, Verb,
 };
+use std::path::{Path, PathBuf};
 
 /// A registered UI breakpoint (reverse breakpoints on source lines).
 struct UiBreakpoint {
@@ -32,6 +34,9 @@ pub struct RecorderBackend {
     breakpoints: Vec<UiBreakpoint>,
     next_bp: u32,
     last_reason: StopReason,
+    /// The source files this session may show. Built from the target's line
+    /// table and the permitted roots; the only way file contents are read.
+    sources: SourceSet,
 }
 
 impl RecorderBackend {
@@ -48,7 +53,48 @@ impl RecorderBackend {
             breakpoints: Vec::new(),
             next_bp: 1,
             last_reason: StopReason::Entry,
+            sources: SourceSet::empty(),
         })
+    }
+
+    /// Work out which source files the UI may read: the files named in the
+    /// target's line table that live under the target binary's directory, the
+    /// current directory, or one of `extra_roots` (`--source-root`). Only reads
+    /// the ELF file, so it is safe to call before the backend changes threads.
+    pub fn load_sources(&mut self, extra_roots: &[PathBuf]) {
+        self.sources = session_sources(&self.program, extra_roots);
+    }
+
+    /// The source id and display name for a file name reported by the engine
+    /// (a full debug-info path or just a base name).
+    fn source_ref(&self, debug_file: &str) -> (Option<String>, String) {
+        let id = self
+            .sources
+            .id_for(debug_file)
+            .or_else(|| self.sources.id_for_basename(&basename(debug_file)));
+        let display = id
+            .and_then(|id| self.sources.display_for(id))
+            .map(str::to_owned)
+            .unwrap_or_else(|| basename(debug_file));
+        (id.map(str::to_owned), display)
+    }
+
+    /// Why a continue stopped: on one of our breakpoints, or because the
+    /// recording ran out in that direction.
+    fn reason_after_continue(&self, forward: bool) -> StopReason {
+        let pc = self
+            .rec
+            .as_ref()
+            .and_then(|r| r.inferior().pc().ok())
+            .map(|p| format!("{p}"));
+        let hit = pc.and_then(|pc| self.breakpoints.iter().find(|b| b.addr == pc));
+        match hit {
+            Some(b) => StopReason::Breakpoint {
+                breakpoint_id: b.id,
+            },
+            None if forward => StopReason::EndOfRecording,
+            None => StopReason::StartOfHistory,
+        }
     }
 
     /// Ensure the recording exists, recording on this — the backend — thread.
@@ -71,8 +117,10 @@ impl RecorderBackend {
         let rec = self.rec.as_ref()?;
         let pc = rec.inferior().pc().ok()?;
         let row = rec.inferior().source_at(pc)?;
+        let (source_id, file) = self.source_ref(&row.file);
         Some(Location {
-            file: basename(&row.file),
+            source_id,
+            file,
             line: row.line as u32,
             column: row.column as u32,
         })
@@ -83,86 +131,123 @@ impl RecorderBackend {
             .iter()
             .map(|b| Breakpoint {
                 id: b.id,
+                source_id: self.source_ref(&b.file).0,
                 file: b.file.clone(),
                 line: b.line,
-                addr: b.addr.clone(),
+                addrs: vec![b.addr.clone()],
                 enabled: true,
                 hits: 0,
             })
             .collect()
     }
 
-    fn handle_command(&mut self, cmd: &Command) -> Result<(), String> {
+    fn handle_command(&mut self, cmd: &Command) -> Result<(), CommandError> {
         self.ensure();
-        let arg = cmd.arg.as_deref().unwrap_or("");
         if self.rec.is_none() {
-            return Err(self
-                .init_error
-                .clone()
-                .unwrap_or_else(|| "not recorded".into()));
+            return Err(CommandError::new(
+                ErrorCode::SessionFailed,
+                self.init_error
+                    .clone()
+                    .unwrap_or_else(|| "not recorded".into()),
+            ));
         }
+        // The engine does not yet say why an operation failed, so every engine
+        // error is reported as "cannot go there".
+        let engine =
+            |e: &dyn std::fmt::Display| CommandError::new(ErrorCode::OutOfRange, e.to_string());
         // The `is_none` check above returns early, so the recording is present here.
         let rec = self.rec.as_mut().expect("recording present");
-        match cmd.cmd.as_str() {
-            "seek" => {
-                let step: u64 = arg
-                    .parse()
-                    .map_err(|_| "seek needs a step number".to_string())?;
-                rec.seek(step).map_err(|e| e.to_string())?;
-                self.last_reason = StopReason::Reverse;
+        match cmd {
+            Command::Seek(step) => {
+                rec.seek(*step).map_err(|e| engine(&e))?;
+                self.last_reason = StopReason::Seek;
             }
-            "step" | "next" => {
-                rec.forward_step().map_err(|e| e.to_string())?;
+            Command::Step | Command::Next => {
+                rec.forward_step().map_err(|e| engine(&e))?;
                 self.last_reason = StopReason::Step;
             }
-            "stepi" => {
+            Command::Stepi => {
                 let s = rec.current_step();
                 rec.seek((s + 1).min(rec.total_steps()))
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| engine(&e))?;
                 self.last_reason = StopReason::Step;
             }
-            "continue" => {
-                rec.forward_continue().map_err(|e| e.to_string())?;
-                self.last_reason = StopReason::Breakpoint;
+            Command::Continue => {
+                rec.forward_continue().map_err(|e| engine(&e))?;
+                self.last_reason = self.reason_after_continue(true);
             }
-            "reverse_step" | "reverse_next" => {
-                rec.reverse_step().map_err(|e| e.to_string())?;
-                self.last_reason = StopReason::Reverse;
+            Command::ReverseStep | Command::ReverseNext => {
+                rec.reverse_step().map_err(|e| engine(&e))?;
+                self.last_reason = StopReason::Step;
             }
-            "reverse_stepi" => {
-                rec.reverse_stepi().map_err(|e| e.to_string())?;
-                self.last_reason = StopReason::Reverse;
+            Command::ReverseStepi => {
+                rec.reverse_stepi().map_err(|e| engine(&e))?;
+                self.last_reason = StopReason::Step;
             }
-            "reverse_continue" => {
-                rec.reverse_continue().map_err(|e| e.to_string())?;
-                self.last_reason = StopReason::Reverse;
+            Command::ReverseContinue => {
+                rec.reverse_continue().map_err(|e| engine(&e))?;
+                self.last_reason = self.reason_after_continue(false);
             }
-            "break" => {
-                let (file, line) = parse_file_line(arg).ok_or("break needs file:line")?;
+            Command::Break(BreakTarget::Line { file, line }) => {
                 let addr = rec
-                    .add_reverse_breakpoint(&file, line)
-                    .map_err(|e| e.to_string())?;
+                    .add_reverse_breakpoint(file, u64::from(*line))
+                    .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e.to_string()))?;
                 let id = self.next_bp;
                 self.next_bp += 1;
                 self.breakpoints.push(UiBreakpoint {
                     id,
-                    file: basename(&file),
-                    line: line as u32,
+                    file: basename(file),
+                    line: *line,
                     addr: format!("{addr}"),
                 });
             }
-            "delete" => {
-                if let Ok(id) = arg.parse::<u32>() {
-                    self.breakpoints.retain(|b| b.id != id);
+            Command::Break(BreakTarget::Function(_)) => {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "break needs file:line",
+                ));
+            }
+            Command::Delete(id) => {
+                let before = self.breakpoints.len();
+                self.breakpoints.retain(|b| b.id != *id);
+                if self.breakpoints.len() == before {
+                    return Err(CommandError::new(
+                        ErrorCode::UnknownBreakpoint,
+                        format!("no breakpoint with id {id}"),
+                    ));
                 }
             }
-            other => return Err(format!("unknown command: {other}")),
+            Command::Finish => {
+                return Err(CommandError::new(
+                    ErrorCode::Unsupported,
+                    "finish is not supported by this session",
+                ));
+            }
         }
         Ok(())
     }
 }
 
 impl chronos_server::DebugBackend for RecorderBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            backend: BackendKind::Live,
+            verbs: vec![
+                Verb::Continue,
+                Verb::Step,
+                Verb::Next,
+                Verb::Stepi,
+                Verb::ReverseContinue,
+                Verb::ReverseStep,
+                Verb::ReverseNext,
+                Verb::ReverseStepi,
+                Verb::Break,
+                Verb::Delete,
+                Verb::Seek,
+            ],
+        }
+    }
+
     fn state(&mut self) -> SessionState {
         self.ensure();
         let pc = self
@@ -174,36 +259,27 @@ impl chronos_server::DebugBackend for RecorderBackend {
         let status = if self.rec.is_some() {
             Status::Stopped
         } else {
-            Status::Exited
+            Status::Failed
         };
         SessionState {
             status,
             exit_code: None,
+            error: self.init_error.clone(),
             pc,
             location: self.current_location(),
-            stop_reason: self.last_reason,
+            stop_reason: self.rec.is_some().then_some(self.last_reason),
             breakpoints: self.wire_breakpoints(),
         }
     }
 
-    fn source(&mut self, file: &str) -> Option<SourceFile> {
-        self.ensure();
-        let rec = self.rec.as_ref()?;
-        // Try the recorded path via the current source row, else read by basename.
-        let text = rec
-            .inferior()
-            .pc()
-            .ok()
-            .and_then(|pc| rec.inferior().source_at(pc))
-            .map(|r| r.file.clone())
-            .filter(|f| basename(f) == basename(file))
-            .and_then(|f| std::fs::read_to_string(&f).ok())
-            .or_else(|| std::fs::read_to_string(file).ok())
-            .or_else(|| std::fs::read_to_string(basename(file)).ok())?;
-        Some(SourceFile {
-            file: basename(file),
-            lines: text.lines().map(|l| l.to_string()).collect(),
-        })
+    fn sources(&mut self) -> Vec<SourceEntry> {
+        self.sources.list()
+    }
+
+    fn source(&mut self, id: &str) -> std::result::Result<SourceFile, SourceError> {
+        // `id` comes from the browser. It is only ever looked up in the set
+        // built by `load_sources`; it is never used as a path.
+        self.sources.read(id)
     }
 
     fn stack(&mut self) -> Vec<Frame> {
@@ -215,12 +291,19 @@ impl chronos_server::DebugBackend for RecorderBackend {
             .backtrace()
             .unwrap_or_default()
             .into_iter()
-            .map(|f| Frame {
-                index: f.index,
-                pc: format!("{}", f.pc),
-                function: f.function.unwrap_or_else(|| "??".into()),
-                file: f.file.unwrap_or_default(),
-                line: f.line.unwrap_or(0) as u32,
+            .map(|f| {
+                let (source_id, file) = match f.file.as_deref() {
+                    Some(file) => self.source_ref(file),
+                    None => (None, String::new()),
+                };
+                Frame {
+                    index: f.index,
+                    pc: format!("{}", f.pc),
+                    function: f.function.unwrap_or_else(|| "??".into()),
+                    source_id,
+                    file,
+                    line: f.line.unwrap_or(0) as u32,
+                }
             })
             .collect()
     }
@@ -311,7 +394,7 @@ impl chronos_server::DebugBackend for RecorderBackend {
         }
     }
 
-    fn command(&mut self, cmd: Command) -> std::result::Result<SessionState, String> {
+    fn command(&mut self, cmd: Command) -> std::result::Result<SessionState, CommandError> {
         self.handle_command(&cmd)?;
         Ok(self.state())
     }
@@ -322,15 +405,43 @@ fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
-/// Parse `file.c:line`.
-fn parse_file_line(s: &str) -> Option<(String, u64)> {
-    let (file, line) = s.rsplit_once(':')?;
-    Some((file.to_string(), line.parse().ok()?))
+/// The source files of `program` that the UI may read: every file named in
+/// its line table that resolves inside the target binary's directory tree, the
+/// current working directory, or one of `extra_roots`. A target whose debug info
+/// cannot be read simply has no readable sources.
+fn session_sources(program: &str, extra_roots: &[PathBuf]) -> SourceSet {
+    use chronos_dwarf::{ElfImage, LineTable};
+    let files: Vec<String> = match ElfImage::load(program)
+        .ok()
+        .and_then(|elf| LineTable::build(&elf).ok())
+    {
+        Some(table) => {
+            let mut files: Vec<String> = table
+                .rows()
+                .iter()
+                .filter(|row| !row.end_sequence && !row.file.is_empty())
+                .map(|row| row.file.clone())
+                .collect();
+            files.sort();
+            files.dedup();
+            files
+        }
+        None => Vec::new(),
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    SourceSet::for_target(Path::new(program), &cwd, extra_roots, files)
 }
 
 /// Launch the UI server for `program`, recording up to `stop_file:stop_line`.
-pub fn run(program: &str, port: Option<u16>, stop_file: &str, stop_line: u64) -> Result<()> {
-    let backend = RecorderBackend::new(program, stop_file, stop_line)?;
+pub fn run(
+    program: &str,
+    port: Option<u16>,
+    stop_file: &str,
+    stop_line: u64,
+    source_roots: &[PathBuf],
+) -> Result<()> {
+    let mut backend = RecorderBackend::new(program, stop_file, stop_line)?;
+    backend.load_sources(source_roots);
     chronos_server::serve(backend, port)
 }
 

@@ -70,6 +70,11 @@ enum Command {
         /// last line of `main`.
         #[arg(long)]
         stop: Option<String>,
+        /// Extra directory the UI may show source files from (repeatable). By
+        /// default only sources under the target's directory or the current
+        /// directory are shown.
+        #[arg(long = "source-root", value_name = "DIR")]
+        source_roots: Vec<std::path::PathBuf>,
     },
 }
 
@@ -85,9 +90,14 @@ fn main() -> Result<()> {
             let (file, line) = resolve_stop(&target, stop.as_deref())?;
             replay::run(&target, &file, line)
         }
-        Command::Ui { target, port, stop } => {
+        Command::Ui {
+            target,
+            port,
+            stop,
+            source_roots,
+        } => {
             let (file, line) = resolve_stop(&target, stop.as_deref())?;
-            ui::run(&target, port, &file, line)
+            ui::run(&target, port, &file, line, &source_roots)
         }
     }
 }
