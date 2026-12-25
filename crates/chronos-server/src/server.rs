@@ -10,7 +10,8 @@
 //!
 //! - The queue holds at most `queue_capacity` waiting requests. When it is
 //!   full a request is refused straight away with the `busy` error (HTTP
-//!   503); nothing is ever silently dropped or left to pile up.
+//!   503); a refused request always gets an answer
+//!   (see the backlog test in `tests/http_api.rs`).
 //! - Scrubbing is coalesced: when a `seek` reaches the front of the queue
 //!   and a newer `seek` is already waiting behind it (with no other command
 //!   in between), the older one is answered with the `superseded` error

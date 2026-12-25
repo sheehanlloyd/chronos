@@ -2,8 +2,8 @@
 //! Chronos AArch64 reverse-execution debugger.
 //!
 //! This is the binary boundary, so `anyhow` is used for error context here while
-//! the libraries below use typed errors. Subcommands grow with the milestones;
-//! `run` and `registers` exercise the M1 process-control core.
+//! the libraries below use typed errors. `replay` and `ui` work on a recording;
+//! `debug`, `run` and `registers` drive a live process forward only.
 
 use std::process::ExitCode;
 

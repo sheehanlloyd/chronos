@@ -23,8 +23,8 @@ pub enum PtraceError {
     },
 
     /// A register-set transfer moved fewer bytes than the register struct's size,
-    /// which means the kernel and Chronos disagree on the layout — a hard error,
-    /// never silently tolerated.
+    /// which means the kernel and Chronos disagree on the layout — always a hard
+    /// error.
     #[error("short regset transfer for pid {pid}: kernel moved {got} bytes, expected {want}")]
     ShortRegsetTransfer {
         /// The target pid.
