@@ -34,3 +34,9 @@ What it checks:
   WebSocket, even if it knows the token;
 - controls for unsupported verbs are absent;
 - a failed session shows the engine's message and no enabled control.
+
+## Screenshots
+
+`capture.js` takes the pictures in `docs/img/` from a server that is already
+running (mock or live); `docs/img/README.md` has the exact commands. It is not
+a test.
