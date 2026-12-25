@@ -71,7 +71,6 @@ pub struct MockBackend {
     cursor: usize,
     breakpoints: Vec<Breakpoint>,
     next_bp_id: u32,
-    hits: Vec<TimelineHit>,
     stop_reason: StopReason,
     checkpoints: Vec<Checkpoint>,
     /// Verbs this instance advertises and accepts.
@@ -106,7 +105,6 @@ impl MockBackend {
             cursor: 0,
             breakpoints: Vec::new(),
             next_bp_id: 1,
-            hits: Vec::new(),
             stop_reason: StopReason::Entry,
             checkpoints,
             verbs: Verb::ALL.to_vec(),
@@ -246,56 +244,53 @@ impl MockBackend {
         }
         let hit = |idx: &usize| lines.contains(&self.trace[*idx].line);
         if forward {
-            (self.cursor + 1..self.trace.len()).find(hit)
+            (self.cursor + 1..self.last_step()).find(hit)
         } else {
             (0..self.cursor).rev().find(hit)
         }
     }
 
-    /// Count a breakpoint hit at the current cursor and return the id of
-    /// the breakpoint that was hit.
-    fn record_hit(&mut self) -> Option<u32> {
-        let line = self.entry().line;
-        let step = self.cursor as u64;
-        let bp = self
-            .breakpoints
-            .iter_mut()
-            .find(|b| b.enabled && b.line == line)?;
-        bp.hits += 1;
-        let id = bp.id;
-        if !self
-            .hits
+    /// The steps at which execution is about to run `line`. The final step
+    /// is the exited program and is never a hit.
+    fn steps_on_line(&self, line: u32) -> impl Iterator<Item = u64> + '_ {
+        self.trace[..self.last_step()]
             .iter()
-            .any(|h| h.step == step && h.breakpoint_id == id)
-        {
-            self.hits.push(TimelineHit {
-                step,
-                breakpoint_id: id,
-            });
-            self.hits.sort_by_key(|h| h.step);
-        }
-        Some(id)
+            .enumerate()
+            .filter(move |(_, e)| e.line == line)
+            .map(|(step, _)| step as u64)
+    }
+
+    /// Every recorded hit of every breakpoint, in step order.
+    fn all_hits(&self) -> Vec<TimelineHit> {
+        let mut hits: Vec<TimelineHit> = self
+            .breakpoints
+            .iter()
+            .flat_map(|b| {
+                self.steps_on_line(b.line).map(|step| TimelineHit {
+                    step,
+                    breakpoint_id: b.id,
+                })
+            })
+            .collect();
+        hits.sort_by_key(|h| (h.step, h.breakpoint_id));
+        hits
     }
 
     /// Run forward/backward until a breakpoint or the end of the recording.
-    /// Running out of recording is reported as such, never as a breakpoint.
+    /// Running out of recording is reported as such, never as a breakpoint;
+    /// at either end it is not an error, the session just stays there.
     fn do_continue(&mut self, forward: bool) -> Result<SessionState, CommandError> {
-        if forward && self.exited() {
-            return Err(Self::out_of_range(
-                "already at the end of the recording; use reverse commands or seek",
-            ));
-        }
-        if !forward && self.cursor == 0 {
-            return Err(Self::out_of_range("already at the start of the recording"));
-        }
         match self.scan_for_breakpoint(forward) {
             Some(step) => {
-                self.cursor = step;
-                self.stop_reason = match self.record_hit() {
-                    Some(breakpoint_id) => StopReason::Breakpoint { breakpoint_id },
+                let line = self.trace[step].line;
+                let hit = self.breakpoints.iter().find(|b| b.line == line);
+                let reason = match hit {
+                    Some(b) => StopReason::Breakpoint {
+                        breakpoint_id: b.id,
+                    },
                     None => StopReason::Step,
                 };
-                Ok(self.session_state())
+                Ok(self.stop_at(step, reason))
             }
             None if forward => Ok(self.stop_at(self.last_step(), StopReason::EndOfRecording)),
             None => Ok(self.stop_at(0, StopReason::StartOfHistory)),
@@ -306,16 +301,16 @@ impl MockBackend {
     /// `stepi` all advance one trace entry: the trace is line-granular and
     /// `main` never calls into code we pretend to have line info for.
     fn do_step(&mut self, forward: bool) -> Result<SessionState, CommandError> {
+        // Like the engine: a step at either end does not move and says
+        // which end it is at.
         if forward {
             if self.exited() {
-                return Err(Self::out_of_range(
-                    "already at the end of the recording; use reverse commands or seek",
-                ));
+                return Ok(self.stop_at(self.cursor, StopReason::EndOfRecording));
             }
             Ok(self.stop_at(self.cursor + 1, StopReason::Step))
         } else {
             if self.cursor == 0 {
-                return Err(Self::out_of_range("already at the start of the recording"));
+                return Ok(self.stop_at(0, StopReason::StartOfHistory));
             }
             Ok(self.stop_at(self.cursor - 1, StopReason::Step))
         }
@@ -325,11 +320,6 @@ impl MockBackend {
     /// frame with source, so this stops at `return 0;`, or at the end of the
     /// recording when already there.
     fn do_finish(&mut self) -> Result<SessionState, CommandError> {
-        if self.exited() {
-            return Err(Self::out_of_range(
-                "already at the end of the recording; use reverse commands or seek",
-            ));
-        }
         let ret = self.last_step() - 1; // line 11, `return 0;`
         if self.cursor < ret {
             Ok(self.stop_at(ret, StopReason::Step))
@@ -341,12 +331,12 @@ impl MockBackend {
     /// `break` with `file:line` or a function name (`main`).
     fn do_break(&mut self, target: BreakTarget) -> Result<SessionState, CommandError> {
         let line = Self::resolve_break_target(&target)?;
+        // Like the engine: a location that already has a breakpoint keeps
+        // the one it has.
         if self.breakpoints.iter().any(|b| b.line == line) {
-            return Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                format!("breakpoint already set at {FILE}:{line}"),
-            ));
+            return Ok(self.session_state());
         }
+        let hits = self.steps_on_line(line).count() as u64;
         let id = self.next_bp_id;
         self.next_bp_id += 1;
         self.breakpoints.push(Breakpoint {
@@ -354,9 +344,10 @@ impl MockBackend {
             source_id: Some(SOURCE_ID.to_owned()),
             file: FILE.to_owned(),
             line,
+            symbol: None,
             addrs: Self::addrs_for_line(line),
             enabled: true,
-            hits: 0,
+            hits,
         });
         Ok(self.session_state())
     }
@@ -378,9 +369,10 @@ impl MockBackend {
                 }
                 let max = LOOP_COUNTER_C.lines().count() as u32;
                 if *line == 0 || *line > max {
-                    return Err(Self::out_of_range(&format!(
-                        "line {line} is outside {FILE} (1..={max})"
-                    )));
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("no code at {FILE}:{line}"),
+                    ));
                 }
                 Ok(*line)
             }
@@ -459,7 +451,7 @@ impl DebugBackend for MockBackend {
     }
 
     fn stack(&mut self) -> Vec<Frame> {
-        if self.failure.is_some() {
+        if self.failure.is_some() || self.exited() {
             return Vec::new();
         }
         let mut frames = vec![Frame {
@@ -484,39 +476,20 @@ impl DebugBackend for MockBackend {
     }
 
     fn locals(&mut self, frame: usize) -> LocalsResponse {
-        if self.failure.is_some() {
-            return LocalsResponse::default();
+        if self.failure.is_some() || self.exited() {
+            return LocalsResponse::unavailable();
         }
         match frame {
             0 => self.main_locals(),
             1 => Self::libc_frame_vars(),
-            _ => LocalsResponse::default(),
+            _ => LocalsResponse::unavailable(),
         }
     }
 
     fn registers(&mut self) -> Registers {
-        if self.failure.is_some() {
-            // No process, no registers: all zeroes rather than plausible
-            // looking values.
-            return Registers {
-                gprs: (0..=30)
-                    .map(|n| Gpr {
-                        name: format!("x{n}"),
-                        value: Self::hex64(0),
-                    })
-                    .collect(),
-                sp: Self::hex64(0),
-                pc: Self::hex64(0),
-                pstate: Pstate {
-                    raw: "0x00000000".to_owned(),
-                    flags: PstateFlags {
-                        n: false,
-                        z: false,
-                        c: false,
-                        v: false,
-                    },
-                },
-            };
+        if self.failure.is_some() || self.exited() {
+            // No process, no registers.
+            return Registers::unavailable();
         }
         let e = self.entry();
         let counter = e.counter.unwrap_or(0) as u64;
@@ -544,6 +517,7 @@ impl DebugBackend for MockBackend {
             | (u32::from(f.c) << 29)
             | (u32::from(f.v) << 28);
         Registers {
+            available: true,
             gprs,
             sp: Self::hex64(MAIN_SP),
             pc: Self::hex64(self.pc_value()),
@@ -556,20 +530,14 @@ impl DebugBackend for MockBackend {
 
     fn timeline(&mut self) -> Timeline {
         if self.failure.is_some() {
-            return Timeline {
-                recording: false,
-                current_step: 0,
-                total_steps: 0,
-                checkpoints: Vec::new(),
-                hits: Vec::new(),
-            };
+            return Timeline::none();
         }
         Timeline {
             recording: true,
             current_step: self.cursor as u64,
             total_steps: self.last_step() as u64,
             checkpoints: self.checkpoints.clone(),
-            hits: self.hits.clone(),
+            hits: Some(self.all_hits()),
         }
     }
 
@@ -625,7 +593,11 @@ impl MockBackend {
             },
             exit_code: exited.then_some(0),
             error: None,
-            pc: Self::hex(self.pc_value()),
+            pc: if exited {
+                String::new()
+            } else {
+                Self::hex(self.pc_value())
+            },
             location: (!exited).then(|| Location {
                 source_id: Some(SOURCE_ID.to_owned()),
                 file: FILE.to_owned(),
@@ -656,6 +628,7 @@ impl MockBackend {
             });
         }
         LocalsResponse {
+            available: true,
             args: vec![],
             locals,
         }
@@ -691,6 +664,7 @@ impl MockBackend {
             },
         ];
         LocalsResponse {
+            available: true,
             args,
             locals: vec![],
         }
@@ -742,16 +716,31 @@ mod tests {
     }
 
     #[test]
-    fn stepping_past_either_end_is_out_of_range() {
+    fn stepping_at_either_end_stays_there_and_says_which_end() {
         let mut b = MockBackend::new();
-        let err = b.command(Command::ReverseStep).unwrap_err();
-        assert_eq!(err.code, ErrorCode::OutOfRange);
-        let err = b.command(Command::ReverseContinue).unwrap_err();
-        assert_eq!(err.code, ErrorCode::OutOfRange);
-        b.command(Command::Continue).unwrap();
-        for cmd in [Command::Step, Command::Continue, Command::Finish] {
-            assert_eq!(b.command(cmd).unwrap_err().code, ErrorCode::OutOfRange);
+        for cmd in [Command::ReverseStep, Command::ReverseContinue] {
+            let s = b.command(cmd).unwrap();
+            assert_eq!(s.stop_reason, Some(StopReason::StartOfHistory));
+            assert_eq!(b.timeline().current_step, 0);
         }
+        b.command(Command::Continue).unwrap();
+        let end = b.timeline().total_steps;
+        for cmd in [Command::Step, Command::Continue, Command::Finish] {
+            let s = b.command(cmd).unwrap();
+            assert_eq!(s.stop_reason, Some(StopReason::EndOfRecording));
+            assert_eq!(b.timeline().current_step, end);
+        }
+    }
+
+    #[test]
+    fn the_exited_point_has_nothing_to_read() {
+        let mut b = MockBackend::new();
+        let s = b.command(Command::Continue).unwrap();
+        assert_eq!(s.status, Status::Exited);
+        assert_eq!(s.pc, "");
+        assert!(b.stack().is_empty());
+        assert_eq!(b.registers(), Registers::unavailable());
+        assert_eq!(b.locals(0), LocalsResponse::unavailable());
     }
 
     #[test]
@@ -766,15 +755,20 @@ mod tests {
             Some(StopReason::Breakpoint { breakpoint_id: id })
         );
         assert_eq!(line_of(&s), 7);
-        assert_eq!(s.breakpoints[0].hits, 1);
+        // The count is every hit in the recording, not the stops so far.
+        assert_eq!(s.breakpoints[0].hits, 100);
         // i == 0 at the first hit.
         let locals = b.locals(0);
         let i = locals.locals.iter().find(|v| v.name == "i").unwrap();
         assert_eq!(i.value, "0");
-        // Second hit: i == 1, and the timeline recorded both hits.
-        let s = b.command(Command::Continue).unwrap();
-        assert_eq!(s.breakpoints[0].hits, 2);
-        assert_eq!(b.timeline().hits.len(), 2);
+        // Second hit: i == 1. The timeline lists all hundred hits, and the
+        // session is on the second of them.
+        b.command(Command::Continue).unwrap();
+        let tl = b.timeline();
+        let hits = tl.hits.expect("the mock lists hits");
+        assert_eq!(hits.len(), 100);
+        assert_eq!(hits[1].step, tl.current_step);
+        assert_eq!(hits[1].breakpoint_id, id);
     }
 
     #[test]
@@ -810,7 +804,7 @@ mod tests {
         assert_eq!(s.exit_code, Some(0));
         assert_eq!(s.stop_reason, Some(StopReason::EndOfRecording));
         assert!(s.location.is_none());
-        assert!(b.timeline().hits.is_empty());
+        assert_eq!(b.timeline().hits, Some(Vec::new()));
         // The recording can still be rewound.
         let s = b.command(Command::ReverseStep).unwrap();
         assert_eq!(s.status, Status::Stopped);
@@ -828,7 +822,7 @@ mod tests {
         b.command(Command::Seek(50)).unwrap();
         let s = b.command(Command::Continue).unwrap();
         assert_eq!(s.stop_reason, Some(StopReason::EndOfRecording));
-        assert_eq!(s.breakpoints[0].hits, 0);
+        assert_eq!(s.breakpoints[0].hits, 1);
     }
 
     #[test]
@@ -903,7 +897,7 @@ mod tests {
                 }),
                 ErrorCode::InvalidArgument,
             ),
-            (brk(999), ErrorCode::OutOfRange),
+            (brk(999), ErrorCode::InvalidArgument),
         ];
         for (cmd, code) in cases {
             assert_eq!(b.command(cmd).unwrap_err().code, code);
@@ -911,11 +905,9 @@ mod tests {
         assert!(b
             .command(Command::Break(BreakTarget::Function("main".into())))
             .is_ok());
-        // Same line twice is refused.
-        assert_eq!(
-            b.command(brk(3)).unwrap_err().code,
-            ErrorCode::InvalidArgument
-        );
+        // The same line again keeps the breakpoint that is already there.
+        let s = b.command(brk(3)).unwrap();
+        assert_eq!(s.breakpoints.len(), 1);
     }
 
     #[test]
@@ -971,12 +963,8 @@ mod tests {
         assert!(b.stack().is_empty());
         assert!(b.sources().is_empty());
         assert_eq!(b.timeline().total_steps, 0);
-        assert!(b
-            .registers()
-            .gprs
-            .iter()
-            .all(|r| r.value == "0x0000000000000000"));
-        assert!(b.locals(0).locals.is_empty());
+        assert_eq!(b.registers(), Registers::unavailable());
+        assert_eq!(b.locals(0), LocalsResponse::unavailable());
         for cmd in [Command::Step, Command::Seek(1), brk(7)] {
             assert_eq!(b.command(cmd).unwrap_err().code, ErrorCode::SessionFailed);
         }

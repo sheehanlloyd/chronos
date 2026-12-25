@@ -162,18 +162,25 @@ pub struct Location {
 pub struct Breakpoint {
     /// Stable identifier, used by the `delete` command.
     pub id: u32,
-    /// Source id of the file, `null` when it is not a readable source.
+    /// Source id of the file, `null` when it is not a readable source or
+    /// the breakpoint is on a symbol.
     pub source_id: Option<String>,
-    /// Display name of the file the breakpoint resolves to.
+    /// Display name of the file the breakpoint resolves to; empty for a
+    /// breakpoint on a symbol.
     pub file: String,
-    /// 1-based resolved line.
+    /// 1-based resolved line (the next line with code when the requested
+    /// one has none); 0 for a breakpoint on a symbol.
     pub line: u32,
-    /// Every address the line resolved to, hex strings (`0x...`). One line
+    /// The symbol name, for a breakpoint set on a function name; else
+    /// `null`.
+    pub symbol: Option<String>,
+    /// Every address the breakpoint covers, hex strings (`0x...`). One line
     /// can map to several addresses.
     pub addrs: Vec<String>,
     /// Whether the breakpoint is armed.
     pub enabled: bool,
-    /// Number of times execution has stopped here.
+    /// How many points of the whole recording are at this breakpoint. It
+    /// does not depend on where the session currently is.
     pub hits: u64,
 }
 
@@ -284,16 +291,44 @@ pub struct Pstate {
 }
 
 /// Full register file, returned by `GET /api/registers`.
+///
+/// When there is no process to read (the session is at the point where the
+/// program had already exited, or it failed), `available` is `false`, `gprs`
+/// is empty and the other fields are empty strings. Zeros are never sent in
+/// place of values that could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registers {
-    /// `x0`..`x30`, in order.
+    /// Whether the values below were read from the program.
+    pub available: bool,
+    /// `x0`..`x30`, in order; empty when not available.
     pub gprs: Vec<Gpr>,
-    /// Stack pointer, hex string.
+    /// Stack pointer, hex string; empty when not available.
     pub sp: String,
-    /// Program counter, hex string.
+    /// Program counter, hex string; empty when not available.
     pub pc: String,
-    /// PSTATE with decoded flags.
+    /// PSTATE with decoded flags; `raw` is empty when not available.
     pub pstate: Pstate,
+}
+
+impl Registers {
+    /// The answer for a point that has no registers to read.
+    pub fn unavailable() -> Self {
+        Self {
+            available: false,
+            gprs: Vec::new(),
+            sp: String::new(),
+            pc: String::new(),
+            pstate: Pstate {
+                raw: String::new(),
+                flags: PstateFlags {
+                    n: false,
+                    z: false,
+                    c: false,
+                    v: false,
+                },
+            },
+        }
+    }
 }
 
 /// One checkpoint marker on the timeline.
@@ -326,8 +361,24 @@ pub struct Timeline {
     pub total_steps: u64,
     /// Checkpoint markers.
     pub checkpoints: Vec<Checkpoint>,
-    /// Recorded breakpoint hits.
-    pub hits: Vec<TimelineHit>,
+    /// Every recorded point at which a breakpoint is hit, in step order.
+    /// `null` when the backend does not list them (see `docs/UI_API.md`);
+    /// an empty list means there really are none.
+    pub hits: Option<Vec<TimelineHit>>,
+}
+
+impl Timeline {
+    /// The timeline of a session that has no recording (still starting, or
+    /// failed).
+    pub fn none() -> Self {
+        Self {
+            recording: false,
+            current_step: 0,
+            total_steps: 0,
+            checkpoints: Vec::new(),
+            hits: None,
+        }
+    }
 }
 
 /// The body of `POST /api/command`, as sent by the client.
@@ -518,7 +569,7 @@ pub enum ErrorCode {
     /// The verb's argument is missing or malformed.
     InvalidArgument,
     /// The request is well-formed but points outside the recording (seek
-    /// past the end, step beyond either end, line outside the file).
+    /// past the end).
     OutOfRange,
     /// `delete` named a breakpoint that does not exist.
     UnknownBreakpoint,
@@ -526,9 +577,16 @@ pub enum ErrorCode {
     Unsupported,
     /// The session has failed; nothing can be executed.
     SessionFailed,
-    /// Too many requests are waiting; try again shortly.
+    /// The request needs a running program, and at this point of the
+    /// recording the program had already exited.
+    NoLiveState,
+    /// The engine could not carry out the operation (for example replay did
+    /// not reproduce the recording). The session is still where it was.
+    EngineError,
+    /// Too many requests are waiting, or the session is still starting; try
+    /// again shortly.
     Busy,
-    /// A newer `seek` replaced this one before it ran.
+    /// A newer `seek` replaced this one before it finished.
     Superseded,
     /// The server itself broke (the backend thread is gone).
     Internal,
@@ -542,9 +600,12 @@ impl ErrorCode {
             ErrorCode::Unauthorized => 401,
             ErrorCode::Forbidden => 403,
             ErrorCode::NotFound | ErrorCode::UnknownBreakpoint => 404,
-            ErrorCode::OutOfRange | ErrorCode::SessionFailed | ErrorCode::Superseded => 409,
+            ErrorCode::OutOfRange
+            | ErrorCode::SessionFailed
+            | ErrorCode::NoLiveState
+            | ErrorCode::Superseded => 409,
             ErrorCode::TooLarge => 413,
-            ErrorCode::Internal => 500,
+            ErrorCode::Internal | ErrorCode::EngineError => 500,
             ErrorCode::Unsupported => 501,
             ErrorCode::Busy => 503,
         }
@@ -613,10 +674,20 @@ pub struct Stamped<T> {
 /// [`crate::DebugBackend::locals`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalsResponse {
+    /// Whether the frame exists and could be read. `false` (with empty lists)
+    /// when there is no process at this point or no such frame.
+    pub available: bool,
     /// Formal parameters of the selected frame's function.
     pub args: Vec<Variable>,
     /// Local variables in scope at the frame's PC.
     pub locals: Vec<Variable>,
+}
+
+impl LocalsResponse {
+    /// The answer for a point or frame that has no variables to read.
+    pub fn unavailable() -> Self {
+        Self::default()
+    }
 }
 
 /// Response body of `GET /api/stack`.
@@ -662,7 +733,7 @@ pub enum WsPush {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{from_str, json, to_value};
+    use serde_json::{from_str, json, to_value, Value};
 
     fn sample_state() -> SessionState {
         SessionState {
@@ -682,6 +753,7 @@ mod tests {
                 source_id: Some("src-0".into()),
                 file: "loop_counter.c".into(),
                 line: 7,
+                symbol: None,
                 addrs: vec!["0xaaaaaaaa0758".into(), "0xaaaaaaaa0770".into()],
                 enabled: true,
                 hits: 3,
@@ -695,7 +767,7 @@ mod tests {
             current_step: 1,
             total_steps: 2,
             checkpoints: vec![],
-            hits: vec![],
+            hits: Some(vec![]),
         }
     }
 
@@ -715,6 +787,7 @@ mod tests {
                 "stop_reason": { "kind": "breakpoint", "breakpoint_id": 1 },
                 "breakpoints": [{
                     "id": 1, "source_id": "src-0", "file": "loop_counter.c", "line": 7,
+                    "symbol": null,
                     "addrs": ["0xaaaaaaaa0758", "0xaaaaaaaa0770"],
                     "enabled": true, "hits": 3
                 }]
@@ -865,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn every_error_code_has_a_fixed_status_below_500_unless_internal() {
+    fn every_error_code_has_a_fixed_status() {
         let table = [
             (ErrorCode::BadRequest, "bad_request", 400),
             (ErrorCode::Unauthorized, "unauthorized", 401),
@@ -878,6 +951,8 @@ mod tests {
             (ErrorCode::UnknownBreakpoint, "unknown_breakpoint", 404),
             (ErrorCode::Unsupported, "unsupported", 501),
             (ErrorCode::SessionFailed, "session_failed", 409),
+            (ErrorCode::NoLiveState, "no_live_state", 409),
+            (ErrorCode::EngineError, "engine_error", 500),
             (ErrorCode::Busy, "busy", 503),
             (ErrorCode::Superseded, "superseded", 409),
             (ErrorCode::Internal, "internal", 500),
@@ -990,6 +1065,7 @@ mod tests {
     #[test]
     fn registers_wire_format() {
         let r = Registers {
+            available: true,
             gprs: vec![Gpr {
                 name: "x0".into(),
                 value: "0x0000000000000005".into(),
@@ -1009,12 +1085,32 @@ mod tests {
         assert_eq!(
             to_value(&r).unwrap(),
             json!({
+                "available": true,
                 "gprs": [{ "name": "x0", "value": "0x0000000000000005" }],
                 "sp": "0xfffffffff2a0",
                 "pc": "0xaaaaaaaa0760",
                 "pstate": { "raw": "0x60000000",
                             "flags": { "n": false, "z": true, "c": true, "v": false } }
             })
+        );
+    }
+
+    #[test]
+    fn unavailable_reads_are_explicit_and_carry_no_zeros() {
+        assert_eq!(
+            to_value(Registers::unavailable()).unwrap(),
+            json!({
+                "available": false,
+                "gprs": [],
+                "sp": "",
+                "pc": "",
+                "pstate": { "raw": "",
+                            "flags": { "n": false, "z": false, "c": false, "v": false } }
+            })
+        );
+        assert_eq!(
+            to_value(LocalsResponse::unavailable()).unwrap(),
+            json!({ "available": false, "args": [], "locals": [] })
         );
     }
 
@@ -1028,10 +1124,10 @@ mod tests {
                 Checkpoint { id: 0, step: 0 },
                 Checkpoint { id: 1, step: 10000 },
             ],
-            hits: vec![TimelineHit {
+            hits: Some(vec![TimelineHit {
                 step: 4242,
                 breakpoint_id: 1,
-            }],
+            }]),
         };
         assert_eq!(
             to_value(&t).unwrap(),
@@ -1043,11 +1139,16 @@ mod tests {
                 "hits": [{ "step": 4242, "breakpoint_id": 1 }]
             })
         );
+        // A backend that does not list hits says so; it does not send [].
+        let v = to_value(Timeline::none()).unwrap();
+        assert_eq!(v["hits"], Value::Null);
+        assert_eq!(v["recording"], false);
     }
 
     #[test]
     fn locals_response_wire_format() {
         let l = LocalsResponse {
+            available: true,
             args: vec![],
             locals: vec![Variable {
                 name: "counter".into(),
@@ -1059,6 +1160,7 @@ mod tests {
         assert_eq!(
             to_value(&l).unwrap(),
             json!({
+                "available": true,
                 "args": [],
                 "locals": [{ "name": "counter", "type": "long", "value": "4950" }]
             })

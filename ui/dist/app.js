@@ -278,7 +278,7 @@ function renderStatus() {
   if (st.status === "failed") {
     showBanner(`Session failed: ${st.error || "no reason was given"}`, "error");
   } else if (st.status === "initializing") {
-    showBanner("Starting the session...", "info");
+    showBanner("Starting the session: recording the program...", "info");
   } else {
     showBanner("", "");
   }
@@ -473,6 +473,15 @@ function toggleBreakpoint(src, line) {
 function renderStack() {
   const ol = $("stack");
   ol.textContent = "";
+  if (!S.frames.length) {
+    const li = document.createElement("li");
+    li.className = "empty-note unavailable";
+    li.textContent = S.state && S.state.status === "exited"
+      ? "no frames: the program has exited at this point"
+      : "no frames";
+    ol.appendChild(li);
+    return;
+  }
   S.frames.forEach((f) => {
     const li = document.createElement("li");
     if (f.index === S.curFrame) li.classList.add("selected");
@@ -508,9 +517,31 @@ async function selectFrame(index) {
 
 // ------------------------------------------------------------ variables
 
+/* A panel that has nothing to read says so; it never shows placeholder
+ * values. */
+function unavailableNote(container, text) {
+  container.textContent = "";
+  const d = document.createElement("div");
+  d.className = "empty-note unavailable";
+  d.textContent = text;
+  container.appendChild(d);
+}
+
+function whyUnavailable() {
+  return S.state && S.state.status === "exited"
+    ? "unavailable: the program has exited at this point"
+    : "unavailable";
+}
+
 function renderVars(locals) {
   $("vars-frame").textContent =
     S.frames[S.curFrame] ? `frame #${S.curFrame} ${S.frames[S.curFrame].function}` : "";
+  if (!locals.available) {
+    unavailableNote($("args-list"), whyUnavailable());
+    unavailableNote($("locals-list"), whyUnavailable());
+    S.prevVarValues = new Map();
+    return;
+  }
   const next = new Map();
   renderVarList($("args-list"), locals.args, "a", next);
   renderVarList($("locals-list"), locals.locals, "l", next);
@@ -583,6 +614,12 @@ function varNode(v, path, nextValues) {
 function renderRegs(regs) {
   const el = $("regs");
   el.textContent = "";
+  if (!regs.available) {
+    unavailableNote(el, whyUnavailable());
+    $("pstate").textContent = "";
+    S.prevRegValues = new Map();
+    return;
+  }
   const next = new Map();
   const rows = [...regs.gprs, { name: "sp", value: regs.sp }, { name: "pc", value: regs.pc }];
   for (const r of rows) {
@@ -653,7 +690,8 @@ function renderTimeline() {
     m.title = `checkpoint ${cp.id} @ step ${cp.step}`;
     markers.appendChild(m);
   }
-  for (const h of tl.hits) {
+  // `hits` is null when the backend does not list them.
+  for (const h of tl.hits || []) {
     const m = document.createElement("div");
     m.className = "tl-hit";
     m.style.left = pct(h.step) + "%";
