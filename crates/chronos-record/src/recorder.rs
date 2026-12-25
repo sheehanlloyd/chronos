@@ -24,7 +24,7 @@
 //!    direct children of the debugger, so nothing outlives the session as a
 //!    zombie.
 //!
-//! `docs/ENGINE_CONTRACT.md` states the full contract.
+//! `docs/ENGINE.md` states the full contract.
 
 use crate::error::{RecordError, Result, UnsupportedEvent};
 use crate::observe::{

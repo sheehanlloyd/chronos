@@ -3,8 +3,8 @@
 Why Chronos does things one way rather than another. Each entry states the
 alternative, why it lost, and what the choice cost. These are design
 arguments, not test results; what the engine does is specified in
-[ENGINE_CONTRACT.md](ENGINE_CONTRACT.md) and what has been checked is in
-[EVIDENCE.md](EVIDENCE.md).
+[ENGINE.md](ENGINE.md) and what has been checked is in
+[TESTING.md](TESTING.md).
 
 ## 1. Step-counting execution points, not perf_event_open counters
 
@@ -41,8 +41,8 @@ Three candidates for "save the process state":
   SVC is patched at PC, single-stepped, then registers and the instruction
   word are restored in both parent and child). The child is a copy-on-write
   snapshot that costs little memory, and restoring means cloning it again.
-  (Restore latency has not been measured on hardware; see
-  [EVIDENCE.md](EVIDENCE.md) for the benchmark harness.)
+  (Seek timings measured in the QEMU guest are in
+  [TESTING.md](TESTING.md#benchmark).)
 
 The consequence shapes the whole replay engine: **a checkpoint is a real
 process**, so replaying from it **re-executes system calls** instead of
@@ -155,5 +155,5 @@ transitive dependency of rustyline, not something Chronos calls.)
 - **Checkpoint steps are checked like any other step.** An earlier version
   skipped them when verifying, on the theory that the recorded registers
   there were disturbed by the clone injection, and retried mismatches. Both
-  were removed; see [ENGINE_CONTRACT.md §8](ENGINE_CONTRACT.md#8-verification)
-  for the measurement behind that.
+  were removed; `verify` is described in
+  [ENGINE.md §8](ENGINE.md#8-verification).

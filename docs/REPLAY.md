@@ -2,8 +2,8 @@
 
 How Chronos records a run, how it gets back to an earlier point, and what it
 compares when it does. The exact rules are in
-[ENGINE_CONTRACT.md](ENGINE_CONTRACT.md); the test runs are in
-[EVIDENCE.md](EVIDENCE.md).
+[ENGINE.md](ENGINE.md); the test runs are in
+[TESTING.md](TESTING.md).
 
 ## Execution points
 

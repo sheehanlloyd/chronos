@@ -155,7 +155,7 @@ impl RecorderBackend {
 /// The wire error for an engine error on an existing session.
 ///
 /// Every one of these leaves the session at its previous position (see
-/// `docs/ENGINE_CONTRACT.md`, section 9), so none of them is
+/// `docs/ENGINE.md`, section 9), so none of them is
 /// `session_failed`; that code is for a session that never started.
 pub fn wire_error(e: &RecordError) -> CommandError {
     let code = match e {

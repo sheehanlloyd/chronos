@@ -14,7 +14,7 @@ Inside the ARM64 Linux system:
   with clippy and rustfmt) and is installed the first time `cargo` runs in
   the checkout. Dependencies come from the committed `Cargo.lock`.
 - For `chronos ui`: a browser. For the optional gdb cross-check in
-  [EVIDENCE.md](EVIDENCE.md): `gdb` and `python3`. For `make host-check` and
+  [TESTING.md](TESTING.md): `gdb` and `python3`. For `make host-check` and
   the browser tests in `ui/tests/`: `node`.
 
 Chronos starts the program it debugs and traces that child, which the
@@ -111,4 +111,4 @@ roughly 10 to 20 times slower than the host runs its own:
 - the observation tests (`chronos-tests`, `obs_state_engine`): about 10
   minutes.
 
-The numbers behind these are in [EVIDENCE.md](EVIDENCE.md).
+Test results are in [TESTING.md](TESTING.md).

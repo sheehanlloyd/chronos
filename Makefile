@@ -106,7 +106,7 @@ fuzz: fuzz-smoke
 stress: | $(EVIDENCE_DIR)
 	$(STRESS_CMD) 2>&1 | tee $(EVIDENCE_DIR)/stress.log
 
-# Benchmark harness. Numbers describe one machine; see docs/EVIDENCE.md.
+# Benchmark harness. Numbers describe one machine; see docs/TESTING.md.
 bench: examples | $(EVIDENCE_DIR)
 	$(BENCH_CMD) 2>&1 | tee $(EVIDENCE_DIR)/bench.log
 

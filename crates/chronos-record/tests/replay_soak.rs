@@ -1,8 +1,7 @@
 //! Repeated strict replay verification, as a measurement.
 //!
 //! The strict test is `replay_fidelity.rs` (every fixture, every point, one
-//! attempt). This file holds only `soak`, the measurement behind
-//! the numbers in docs/ENGINE_CONTRACT.md: it repeats the same strict pass
+//! attempt). This file holds only `soak`: it repeats the same strict pass
 //! many times, optionally on several threads at once (each with its own
 //! recording), and prints how many points were checked per boundary class and
 //! how many did not match. It never retries a point. Run it with

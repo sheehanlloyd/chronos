@@ -18,7 +18,7 @@
 //!   handle is dropped; none are leaked or left as zombies.
 //! - Replay re-injects recorded timer values at the same execution point.
 //!
-//! `docs/ENGINE_CONTRACT.md` is the precise statement of what the engine promises.
+//! `docs/ENGINE.md` is the precise statement of what the engine promises.
 
 #![warn(missing_docs)]
 
