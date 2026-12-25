@@ -17,6 +17,11 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(name = "chronos", version, about, long_about = None)]
 struct Cli {
+    /// Print informational events to stderr (same as CHRONOS_LOG=chronos=info).
+    /// Without it only warnings and errors are logged.
+    #[arg(short, long, global = true)]
+    verbose: bool,
+
     /// Enable debug-level structured tracing to stderr (same as CHRONOS_LOG=debug).
     #[arg(long, global = true)]
     trace: bool,
@@ -89,7 +94,7 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    trace::init(cli.trace);
+    trace::init(trace::Verbosity::from_flags(cli.verbose, cli.trace));
 
     match dispatch(cli.command) {
         Ok(()) => ExitCode::SUCCESS,

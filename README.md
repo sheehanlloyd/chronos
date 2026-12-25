@@ -23,10 +23,11 @@ well as from a terminal):
 ```sh
 printf '%s\n' 'break loop_counter.c:7' reverse-continue 'print counter' \
   reverse-continue 'print counter' reverse-step step 'print i' quit \
-| target/debug/chronos replay examples/build/loop_counter
+| target/debug/chronos replay examples/build/loop_counter | cat
 ```
 
-Standard output:
+The output (the final `| cat` gives the target a pipe for its own standard
+output, as it had when this was captured):
 
 ```
 chronos: recording examples/build/loop_counter up to loop_counter.c:12 ...

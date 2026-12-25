@@ -28,6 +28,12 @@ Changes since commit `e91fbd7`.
   to be recorded twice, so step numbers depended on where checkpoints fell.
 - Fixed: a live `stepi` over a system call reports a completed step, and the
   next `stepi` runs the next instruction.
+- Fixed: a recorded target runs in its own process group, so a terminal
+  resize, Ctrl-C or Ctrl-Z no longer reaches it or its checkpoints, and a
+  signal sent from outside to a checkpoint or replay process is discarded
+  instead of failing the seek.
+- Fixed: a checkpoint whose pid could not be read, or whose breakpoints
+  could not be put back, is killed and reaped.
 
 ### Tests
 
@@ -50,6 +56,10 @@ Changes since commit `e91fbd7`.
   state carries a sequence number.
 - Building for a target other than AArch64 Linux stops with a message that
   says what is needed.
+- `chronos` logs warnings and errors only; `-v` or `CHRONOS_LOG=chronos=info`
+  adds the informational events.
+- Fixed: `list file:LINE` and `x/<n>` in `chronos debug` accept any number
+  without an arithmetic overflow.
 
 ### Docs and build
 
