@@ -173,6 +173,17 @@ confirms that deliberately broken runs are reported. Logs go to
 `make bench` times recording and seeks. On any other Linux host,
 `make host-check` runs the tests that need no ptrace.
 
+Two tests are the quickest way into the design:
+
+- [`tests/tests/obs_state_engine.rs`](tests/tests/obs_state_engine.rs) records
+  [`examples/obs_state.c`](examples/obs_state.c), whose variables and three
+  registers have known values at named points, and checks each one after a
+  single seek or reverse-continue, on a checkpoint, one step before it and
+  one step after it. Damaging any one of the 14 fields makes it fail.
+- [`crates/chronos-record/tests/replay_fidelity.rs`](crates/chronos-record/tests/replay_fidelity.rs)
+  rebuilds every step of nine recordings and compares the registers, with one
+  attempt per step.
+
 ## Repository layout
 
 ```
