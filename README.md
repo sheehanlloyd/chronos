@@ -72,8 +72,8 @@ the breakpoint hit at step 996. Seek time follows that replay distance:
 
 ![Seek time against instructions replayed from the nearest earlier checkpoint](docs/img/seek-cost.svg)
 
-The replay check rebuilds every step of a recording and compares all
-registers with the recorded ones:
+The replay check rebuilds every step of a recording and compares the
+general registers, SP, PC and flags with the recorded ones:
 
 | Programs | Count | Points compared | Mismatches |
 |---|---|---|---|
@@ -155,7 +155,8 @@ More: [docs/REPLAY.md](docs/REPLAY.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE
   clock or input functions (`clock_gettime`, `read`, `fgets`, ...) are
   refused with an error that names the event or the call.
 - Replay runs the program again from a checkpoint, system calls included,
-  and is checked against the recording on the general registers.
+  and is checked against the recording on the general registers, SP, PC
+  and flags.
 - Tested on Ubuntu 24.04 ARM64 (kernel 6.8, gcc 13.3.0, glibc 2.39) under
   QEMU; the runs are in [docs/TESTING.md](docs/TESTING.md).
 
