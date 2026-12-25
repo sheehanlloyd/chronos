@@ -11,12 +11,12 @@
 //!
 //! **Both currently fail for any recording that contains a system call**, and
 //! these tests are left failing on purpose as the record of that defect.
-//! When an `svc` is single-stepped the kernel reports two stops: the
-//! system-call exit, and then a step trap at the instruction after the `svc`
-//! before that instruction runs. The engine counts each as a step, so the
-//! point after a system call appears twice. If a checkpoint happens to be
-//! taken at the first of the two, the second never arrives, and the recording
-//! is one step shorter. Replay is consistent with either recording (the
+//! The point after every `svc` is recorded twice with identical registers.
+//! That is what stepping over a system call looks like on arm64 (the kernel
+//! reports the system-call exit, then takes the step trap at the next
+//! instruction before it runs) when each of the two stops is counted as a
+//! step. If a checkpoint happens to be taken at the first of the two, the
+//! second never arrives, and the recording is one step shorter. Replay is consistent with either recording (the
 //! strict lane passes), but step numbers are not instruction counts and are
 //! not comparable between checkpoint settings.
 
