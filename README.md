@@ -1,266 +1,252 @@
 # Chronos
 
-Chronos is a source-level **reverse-execution** debugger for **AArch64 Linux**,
-written in Rust. Reverse execution means stepping *backwards*: run to a crash or
-a corrupted value, then step or continue back in time to the moment the bad
-state was written, with variables and the stack showing their past values.
-That matters because most debugging is working backwards from a symptom to a
-cause, and a debugger that can only move forward makes you re-run and guess.
-AArch64 is a deliberate choice, not a port target: nearly all debugger
-literature is x86-64, and this project is built from the ARM architecture
-manual and kernel sources instead — no `PTRACE_GETREGS`, no `0xCC`, no RIP
-rewind (see `docs/AARCH64.md`).
+Chronos is a reverse-execution debugger for single-threaded C programs on
+AArch64 Linux, written in Rust. It records a program by single-stepping it
+from `main` under ptrace, and every 64 instructions it keeps a checkpoint: a
+copy-on-write clone of the process, made by injecting a `clone` system call
+into it. Going backwards means cloning the nearest earlier checkpoint and
+single-stepping that clone forward to the step you asked for. Programs must be
+built `-O0 -g` (see `examples/Makefile` for the flags). It is a small research
+project, not a production debugger: what has been checked, and how, is in
+[docs/EVIDENCE.md](docs/EVIDENCE.md), and what the engine promises is in
+[docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md).
 
-## Quickstart
+![The web UI stopped on a breakpoint after a reverse continue](docs/img/live-breakpoint-hit.png)
 
-Prerequisites: an **aarch64** Linux machine (kernel 5.10+, glibc), stable Rust
-(via rustup; `rust-toolchain.toml` pins the channel), and `gcc` + `make`.
-Chronos refuses to build on any other architecture via a `compile_error!` guard.
+*Live backend, captured from an emulated ARM64 guest (not ARM64 hardware):
+`chronos ui examples/build/loop_counter` after one reverse continue to a
+breakpoint on line 7. Screen recording of the same session:
+[docs/img/live-reverse-demo.webm](docs/img/live-reverse-demo.webm). How the
+pictures were taken: [docs/img/README.md](docs/img/README.md).*
+
+## Try it: start in replay mode
+
+You need Linux on AArch64 with `gcc`, `make` and `rustup`. On a Mac or an
+x86-64 machine see [Running it in a Linux ARM64 VM](#running-it-in-a-linux-arm64-vm).
 
 ```sh
 git clone https://github.com/sheehanlloyd/chronos.git
 cd chronos
-make examples        # compile the C demo targets into examples/build/
-make                 # build the workspace
-cargo run -p chronos-cli -- run examples/build/hello
+make examples                 # C fixtures -> examples/build/
+cargo build --locked          # Rust 1.97.0, installed by rustup from rust-toolchain.toml
 ```
 
-Expected output:
-
-```
-hello, chronos
-[chronos] target exited with code 0
-```
-
-Then try the interactive debugger:
+`examples/loop_counter.c` adds 0..99 into `counter` and has no input, clock or
+randomness. Record it and walk backwards with a scripted session (the REPL
+reads commands from a pipe as well as from a terminal):
 
 ```sh
-cargo run -p chronos-cli -- debug examples/build/loop_counter
-(chronos) break main
-(chronos) continue
-(chronos) next
-(chronos) print counter
-(chronos) continue
-(chronos) quit
+printf '%s\n' \
+  'break loop_counter.c:7' \
+  'reverse-continue' \
+  'print counter' \
+  'reverse-continue' \
+  'print counter' \
+  'reverse-step' \
+  'step' \
+  'print i' \
+  'quit' \
+| target/debug/chronos replay examples/build/loop_counter
 ```
 
-## How it works
-
-**ptrace control.** Chronos forks, and the child disables ASLR with
-`personality(ADDR_NO_RANDOMIZE)`, calls `PTRACE_TRACEME`, and execs the target.
-Registers move via `PTRACE_GETREGSET`/`SETREGSET` with `NT_PRSTATUS` (272
-bytes, layout compile-time asserted; a short transfer is a hard error) —
-`PTRACE_GETREGS` does not exist on AArch64. Every stop is decoded structurally
-and every SIGTRAP disambiguated by `siginfo.si_code` (`TRAP_BRKPT` vs
-`TRAP_TRACE` vs syscall-stop vs ptrace-event).
-
-**BRK breakpoints.** A breakpoint is the 4-byte word `BRK #0` (`0xD4200000`)
-patched over exactly one aligned instruction — every AArch64 instruction is 4
-bytes, so nothing can straddle. Code writes go only through `PTRACE_POKETEXT`,
-whose kernel path performs I-cache maintenance; `process_vm_writev` cannot
-even write an r-x page (verified empirically). On a hit the PC points *at*
-the BRK — no x86-style rewind — so step-over is: restore word, single-step,
-re-insert, with no PC fixup.
-
-**DWARF resolution.** The binary's ELF/DWARF is link-relative; the process
-lives at a runtime base resolved from `/proc/<pid>/auxv` (`AT_ENTRY − e_entry`).
-The `ModuleAddr`/`VirtAddr` newtypes make the compiler reject un-translated
-crossings, and translation happens in exactly one place. A multi-CU line table
-(DWARF 4 and 5), a DIE index, and a type model drive source breakpoints,
-stepping, `.eh_frame` CFI backtraces, and variable printing (the CFA doubles
-as `DW_OP_call_frame_cfa`, which is why unwinding must work before `print` can).
-
-**Checkpoints by clone injection.** You cannot fork a process from outside it,
-and AArch64 has no fork syscall — so Chronos injects `clone` into the target:
-patch `SVC #0` at PC, set `x8=220`, single-step, adopt the auto-attached child,
-then restore registers and code in *both* parent and child. The child is a
-stopped copy-on-write snapshot — a checkpoint, taken every 64 recorded steps.
-
-**Syscalls and replay.** Recording single-steps the target from `main`,
-counting instructions (the execution-point clock) and capturing generic-timer
-`MRS` reads. Reverse operations re-fork the nearest checkpoint and replay
-forward, re-injecting recorded timer values. Because checkpoints are real
-processes with real kernel state, deterministic syscalls (`brk`/`mmap` under
-disabled ASLR) are simply re-executed rather than nullified; syscall
-cancellation via the `NT_ARM_SYSTEM_CALL` regset is implemented and verified
-(a cancelled `write` emits nothing) for the cases that need suppression.
+Standard output:
 
 ```
- REPL (chronos-cli)                     web UI (chronos-server, standalone)
-        │
-        ▼
- chronos-record   Recorder: execution points, checkpoints, replay, reverse ops
-        │
-        ▼
- chronos-core     Inferior: breakpoints, step-over, unwind, print
-        │
-   ┌────┴─────────────┐
-   ▼                  ▼
- chronos-ptrace    chronos-dwarf      arrows = depends on
- (all unsafe;      (ELF+DWARF,        chronos-arch underneath both:
-  ptrace/regsets)   addr translate)   encodings, registers, newtypes
+chronos: recording examples/build/loop_counter up to loop_counter.c:12 ...
+recorded 3678 instructions, 58 checkpoints. Now at the end of the recording.
+[3678/3678] 0xaaaaaaaa07a8 at examples/loop_counter.c:12
+Type 'help' for commands.
+breakpoint 1  examples/loop_counter.c:7  at 0xaaaaaaaa076c  (100 hits in the recording)
+breakpoint 1 hit
+[996/3678] 0xaaaaaaaa076c at examples/loop_counter.c:7
+4851
+breakpoint 1 hit
+[986/3678] 0xaaaaaaaa076c at examples/loop_counter.c:7
+4753
+[980/3678] 0xaaaaaaaa077c at examples/loop_counter.c:6
+[986/3678] 0xaaaaaaaa076c at examples/loop_counter.c:7
+98
 ```
 
-## What works (and what doesn't)
+Reading it: a new session sits at the end of the recording (step 3678, the
+last line of `main`). The first `reverse-continue` goes back to the last time
+line 7 (`counter += i;`) was about to run, where `counter` is 4851; the second
+goes one iteration further back, to 4753. `reverse-step` goes back one source
+line, `step` forward one, and `i` is 98 there.
 
-Every claim below is covered by a test under `make verify`, including the
-unsupported cases — those are tested for the *refusal* path (`m6_refusal.rs`),
-not left as silent holes. The fuzzer is an exception: it exercises program
-generation and the toolchain, but does not record or replay (see Fuzzing).
+That output is what this exact session printed on the configuration in
+[docs/REPRODUCE.md](docs/REPRODUCE.md#tested-configurations) (Ubuntu 24.04,
+gcc 13.3.0, glibc 2.39, in an emulated ARM64 guest). The step counts and
+addresses depend on the compiler and C library, so they can differ on yours;
+address-space randomisation is switched off for the target, so they repeat
+from run to run on one machine. Two `INFO` log lines also go to standard
+error. Without the pipe you get a `(chronos-rr)` prompt; `help` lists the
+commands.
 
-### Nondeterminism sources
-
-| Source | Handling | Status |
-|---|---|---|
-| Syscall return values | Replay **re-executes** syscalls in the forked snapshot; deterministic under disabled ASLR, so recorded return values are not needed on the happy path. `NT_ARM_SYSTEM_CALL` cancellation implemented + spike-verified for suppression cases. | Working (by re-execution) |
-| Memory written by the kernel | Reproduced by the same deterministic re-execution. | Working (by re-execution) |
-| ASLR | Disabled via `personality(ADDR_NO_RANDOMIZE)` at launch. | Working |
-| Direct counter reads (`MRS cntvct/cntpct/cntfrq`) | Detected while single-stepping (decode at PC); recorded value injected into the destination register during replay. | Working — `counter_read` test asserts replayed value == recorded |
-| vDSO clock calls (`clock_gettime`, `gettimeofday`, …) | **Not replayable, and refused.** The vDSO reads the kernel timekeeping (`vvar`) page via ordinary loads (not `MRS`), which single-stepping cannot intercept, so replay would diverge. At record start Chronos detects the imported clock function and **refuses to record** with a clear message (SPEC §6.4) rather than mis-recording. | Unsupported — refused; `clock_reader` refusal is tested (`m6_refusal.rs`) |
-| Threads | `PTRACE_O_TRACECLONE` is set; a `clone`/`fork` event from the target during `resume` returns a clear "multi-threaded targets are not supported" error. Single-threaded targets only. | Detection + rejection (forward-debug path) |
-| Asynchronous signals | Not handled — out of scope; targets must not rely on async external signals. | Not implemented |
-| Shared memory / `MAP_SHARED` | Not detected — out of scope; user responsibility. | Not implemented |
-| File offsets / external input across checkpoints | **Not isolable, and refused.** A checkpoint fork shares open file offsets with the parent; file reads (and `getrandom`, sockets) would replay against a different offset/different data. Chronos detects imported read functions (`fgets`, `read`, `getrandom`, …) and **refuses to record** rather than mis-recording. (The fd-offset restore primitives exist and are spike-proven but are not yet wired into the replay loop.) | Unsupported — refused; `file_io` refusal is tested (`m6_refusal.rs`) |
-
-### Replay fidelity
-
-The harness (`crates/chronos-record/tests/replay_fidelity.rs`) records each
-example, then seeks to a sampling of execution points (every 7th — coprime
-with the checkpoint interval) and asserts the reconstructed state digest (all
-31 GPRs, SP, PC, PSTATE, plus 256 bytes of live stack) equals the original
-run's, reporting the first diverging point on failure.
-
-- Examples covered: `loop_counter`, `use_after_free`, `counter_read`, `recursion`
-  (the four Chronos supports). The other two examples, `clock_reader` and
-  `file_io`, exercise unsupported nondeterminism and are tested for the
-  **refuse-to-record** path instead (`m6_refusal.rs`).
-- Every sampled **interior** execution point matches. Checkpoint-boundary steps are
-  skipped (the recorded digest there reflects transient clone-injection
-  perturbation). The digest hashes the general registers, SP, PC, and the NZCV
-  condition flags — deliberately **not** the kernel-managed single-step/debug PSTATE
-  bits (which vary with single-step timing) nor a raw stack window; program-visible
-  memory is covered by the reverse-execution value tests. A rare, program-invisible
-  nondeterminism in the checkpoint machinery under heavy concurrent recording is
-  tolerated by retrying a diverging step (a genuine regression diverges persistently
-  and still fails). Details in `docs/REPLAY.md`.
-- Reverse demos (`crates/chronos-record/tests/m6_reverse.rs`): `loop_counter`
-  reverse-stepped shows `counter` decreasing exactly as it increased;
-  `use_after_free` reverse-continue lands exactly on line 22, the corrupting
-  `p->value = 1337` write; no checkpoint processes leak after the recorder drops.
-
-### Fuzzing
-
-A generative fuzzer (`make fuzz DURATION=300`) emits seeded small C programs
-(syscalls, file reads, clocks, inline `MRS` counter reads, allocation,
-recursion), compiles each, and checks it against a pluggable oracle. Right now
-the only oracle is standalone-run correctness: compile, run, assert no crash.
-It does **not** record or replay, so it covers the generator and toolchain, not
-the record/replay engine. A replay-fidelity oracle on the same trait is the
-obvious next step; it is not implemented yet.
-
-## Scope and limitations
-
-- **AArch64 Linux only** (kernel 5.10+, glibc). The build fails deliberately
-  elsewhere.
-- **Single-threaded targets only.** Thread creation stops the debugger via
-  `TRACECLONE`, and a clone/fork event during `resume` returns a clear error.
-- Targets must be compiled `-g -O0 -fno-omit-frame-pointer
-  -mbranch-protection=none` (DWARF 4 or 5). PIE and non-PIE both work.
-  Return addresses are PAC-masked defensively anyway.
-- **Reverse execution requires nondeterminism confined to the handled sources**
-  in the table above. Targets that use vDSO clocks (`clock_reader`) or read files/
-  external input (`file_io`) are **unsupported and refused at record start** with a
-  clear message — Chronos never silently produces a recording it cannot replay.
-- Recording single-steps, so it is bounded to the user's code
-  (`record_until`); single-stepping all of libc (e.g. through `printf`
-  teardown) is possible but slow.
-- DWARF location lists (`.debug_loclists`) are unsupported with a clear error —
-  they do not occur at `-O0`.
-- `print` supports identifiers, `.`/`->`, array indexing, unary `*`/`&`, and
-  integer literals. Arithmetic and function calls are unsupported.
-- Reverse operations (`reverse-stepi` / `reverse-step` / `reverse-continue` /
-  `seek`) are available in the `chronos replay` REPL and over the web UI, and are
-  exercised directly against the `chronos-record` engine API in the tests.
-- The web UI (`chronos-server`, loopback-only, embedded assets) is served by
-  `chronos ui <target>`, wired to the live recorder via `RecorderBackend`. The
-  timeline scrubber drives real reverse execution. `cargo run -p chronos-server
-  --example mock_ui` still runs the UI against a simulated backend with no target.
-
-## Command reference
-
-Binary subcommands (`cargo run -p chronos-cli -- <cmd>`; `--trace` or
-`CHRONOS_LOG=debug` enables structured tracing on any of them):
-
-| Command | Effect |
-|---|---|
-| `chronos run <target> [args…]` | Run the target under ptrace to completion, reporting the exit code |
-| `chronos registers <target>` | Stop at entry and print all 31 GPRs + SP, PC, PSTATE (flags decoded) |
-| `chronos debug <target> [args…]` | Interactive forward-debugging REPL |
-| `chronos replay <target> [--stop file.c:line]` | Record the run, then enter a reverse-execution REPL |
-| `chronos ui <target> [--port N] [--stop file.c:line]` | Serve the loopback web UI with a live recorded timeline |
-
-REPL commands (in `chronos debug`):
-
-| Command | Effect |
-|---|---|
-| `break <loc>` / `b` | Breakpoint at `file.c:42`, a function name (post-prologue), an ELF symbol, or a `0x…`/decimal address |
-| `continue` / `c` | Run to the next stop |
-| `stepi` / `si` | One instruction |
-| `step` / `s` | One source line, into calls |
-| `next` / `n` | One source line, over calls |
-| `list [file:line]` / `l` | Source around the current or given line |
-| `backtrace` / `bt` | Call stack with functions and lines |
-| `frame <n>` / `f` | Select a frame (scopes `print`/locals) |
-| `print <expr>` / `p` | Evaluate and print a typed expression |
-| `registers` / `info registers` | Full register file |
-| `info locals` / `info args` | Variables in the selected frame |
-| `info breakpoints` | List breakpoints with hit counts |
-| `x/<n> <addr>` | Examine n 64-bit words |
-| `delete <id>` | Remove a breakpoint |
-| `help`, `quit` | The obvious |
-
-Reverse-execution REPL commands (in `chronos replay`):
-
-| Command | Effect |
-|---|---|
-| `reverse-stepi` / `rsi` | One instruction backward |
-| `reverse-step` / `rs` | One source line backward |
-| `reverse-continue` / `rc` | Run backward to the previous breakpoint |
-| `stepi` / `step` / `continue` | Forward equivalents (seeks into the recording) |
-| `seek <step>` | Jump to an execution point (the timeline-scrubber primitive) |
-| `break file.c:line` / `b` | Reverse-execution breakpoint |
-| `print` / `backtrace` / `registers` / `where` | Inspect state at the current point |
-| `fidelity` | Verify replay fidelity across the recording |
-
-The same operations back the web UI (`POST /api/command` with `seek`,
-`reverse_continue`, …) and the engine API (`chronos_record::Recorder`:
-`record` / `record_until`, `reverse_*`, `seek`, `verify_fidelity`).
-
-## Building and testing
+### The same session in the browser
 
 ```sh
-make examples   # compile C demo targets (gcc) into examples/build/
-make            # cargo build --workspace
-make test       # cargo test --workspace (integration tests need aarch64 Linux)
-make fuzz DURATION=300   # bounded generative fuzz run
-make verify     # fmt check + clippy -D warnings + examples + tests + 60s fuzz
+target/debug/chronos ui examples/build/loop_counter --port 47821
 ```
 
-`make verify` is the single command a reviewer runs. Tests that need a live
-aarch64 Linux host are gated behind `cfg(target_arch = "aarch64")` and are
-compiled out on other platforms.
+prints one line and keeps running until Ctrl-C:
 
-Resolved dependency versions (from `Cargo.lock`): gimli 0.31.1,
-object 0.36.7, axum 0.8.9, rustyline 14.0.0, rust-embed 8.12.0, clap 4.6.6,
-tokio 1.53.1. (`nix 0.28.0` appears in the lock only as a transitive
-dependency of rustyline — Chronos's ptrace layer calls `libc` directly through
-one audited unsafe boundary; see `docs/DESIGN_NOTES.md`.)
+```
+chronos ui listening on http://127.0.0.1:47821/?token=<64 hex digits>
+```
 
-Further reading: `docs/ARCHITECTURE.md` (crate split and data flow),
-`docs/AARCH64.md` (the architecture-specific evidence), `docs/REPLAY.md`
-(the determinism argument), `docs/DESIGN_NOTES.md` (roads not taken),
-`docs/SPIKES.md` (the Phase-0 empirical results everything rests on).
+Open that URL in a browser on the same machine (the server binds loopback
+only and every request needs the token; from outside a VM, forward the port
+with `ssh -L 47821:127.0.0.1:47821 <vm>`). You should see `loop_counter.c`
+stopped at line 12 with "end of recording", step 3678 of 3678 and `counter`
+= 4950, as in [live-end-of-recording.png](docs/img/live-end-of-recording.png).
+Click the gutter of line 7 and press `r` to reverse-continue, or drag the
+timeline. A page with a "MOCK DATA" badge is the simulated backend
+(`cargo run -p chronos-server --example mock_ui`), not a debugging session.
+The wire contract is [docs/UI_API.md](docs/UI_API.md).
+
+## What Chronos refuses
+
+Chronos does not record system-call results, input, signals or threads, so it
+declines programs it knows it cannot replay. Two real examples:
+
+A target that imports a function from a fixed list (clock and input calls) is
+refused before it is started:
+
+```
+$ target/debug/chronos replay examples/build/clock_reader
+chronos: recording examples/build/clock_reader up to clock_reader.c:11 ...
+Error: recording examples/build/clock_reader: cannot record faithfully: target imports `clock_gettime`, which is on the list of calls Chronos cannot replay: glibc serves it from the vDSO, which reads the kernel timekeeping (vvar) page, and those reads are not recorded, so the replayed value would differ. Direct `mrs` counter reads are supported. This check is a list of named imports known to break replay; it is not a sandbox, and passing it does not prove a target is deterministic.
+```
+
+A signal, or a new thread or process, during the recorded part of the run
+stops the recording (exit status 1, no session):
+
+```
+$ target/debug/chronos replay examples/build/signal_self
+chronos: recording examples/build/signal_self up to signal_self.c:20 ...
+Error: recording examples/build/signal_self: unsupported event at step 178: signal 10 delivered to the target. Chronos does not record or replay signal delivery (handlers, or a fatal signal such as a crash), so it stops here instead of treating the signal as an instruction.
+```
+
+`examples/build/fork_child` ends the same way with "the target created a
+thread or child process".
+
+## What is and is not checked
+
+- **Scope.** One process, one thread, AArch64 Linux, C built with
+  `gcc -g -O0 -fno-omit-frame-pointer -mbranch-protection=none`. Recording
+  starts at `main` and by default stops at the last line of `main`
+  (`--stop file.c:line` or `--to-exit` change that).
+- **What a move checks.** Before a seek, step or continue reports a new
+  position, the engine compares the registers of the reconstructed process
+  (x0–x30, SP, PC and the NZCV flags) with the ones recorded at that step in
+  the first run. If they differ the move fails and the session stays where it
+  was. `verify` in the engine does this for every recorded point, one attempt
+  each; the REPL's `fidelity` command does it for every 7th point plus the
+  checkpoint boundaries.
+- **What is not compared.** Memory contents, FP/SIMD registers, TLS and
+  system registers, and kernel state. Matching registers at the checked points
+  is evidence about those registers at those points; it is not proof that the
+  replayed process equals the original. Variable values are checked only by
+  the tests that name a fixture and a value.
+- **System calls run again.** A replay re-executes every system call for
+  real, including its side effects. For example, with `--to-exit` the
+  program's `printf` output appears again each time a seek replays across the
+  write.
+- **The import list is a list.** It refuses known-bad names; it is not a
+  sandbox and does not detect nondeterminism in general.
+- **Limits.** A checkpoint every 64 instructions, at most 1024 checkpoints
+  (after that, seeks further on replay from the last checkpoint and get
+  slower), and at most 5,000,000 recorded instructions (beyond that the
+  recording fails with an error and there is no session). The command line
+  has no options to change these.
+- **Where it was run.** So far all evidence for this branch comes from an
+  emulated ARM64 guest, not ARM64 hardware. See the table in
+  [docs/REPRODUCE.md](docs/REPRODUCE.md#tested-configurations).
+
+Details: [docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md) (engine
+semantics), [docs/EVIDENCE.md](docs/EVIDENCE.md) (tests, lanes, numbers),
+[docs/STATUS.md](docs/STATUS.md) (works / refused / not implemented / not
+measured).
+
+## Running it in a Linux ARM64 VM
+
+Chronos builds and runs only on Linux on AArch64. On any other target the
+build stops with an error that points here; x86-64 is rejected at build time
+and macOS on Apple Silicon is not supported directly.
+
+- **ARM64 Linux machine or cloud instance:** follow "Try it" above.
+- **Apple Silicon Mac:** use an ARM64 Linux virtual machine (for example UTM,
+  Lima, Multipass or Parallels with Ubuntu 24.04 for ARM64) and work inside
+  it. Not tested by this project.
+- **x86-64 host:** full-system emulation with `qemu-system-aarch64`. This is
+  slow, and it is how this branch's evidence was produced.
+- **Cannot run it:** the recorded clip above and
+  [docs/EVIDENCE.md](docs/EVIDENCE.md) are the fallback.
+
+Chronos only traces a program it starts itself, which the default Linux
+settings allow; nothing on the host needs to be switched off. In Docker the
+container needs the `SYS_PTRACE` capability. Step-by-step instructions,
+prerequisites and the list of configurations actually tested are in
+[docs/REPRODUCE.md](docs/REPRODUCE.md).
+
+## Commands
+
+| Command | Effect |
+|---|---|
+| `chronos replay <target> [--stop file.c:line \| --to-exit] [--source-root DIR]` | Record, then a reverse-execution REPL |
+| `chronos ui <target> [--port N] [--stop file.c:line \| --to-exit] [--source-root DIR]` | Record, then serve the web UI on loopback |
+| `chronos debug <target> [args…]` | Forward-only interactive debugger (no recording) |
+| `chronos run <target> [args…]` | Run under ptrace and report the exit code |
+| `chronos registers <target>` | Print the registers at the entry stop |
+
+`--trace` or `CHRONOS_LOG=debug` turns on detailed logging to standard error.
+
+In `chronos replay`: `reverse-stepi`/`rsi`, `reverse-step`/`rs`,
+`reverse-next`/`rn`, `reverse-continue`/`rc`, `stepi`/`si`, `step`/`s`,
+`next`/`n`, `continue`/`c`, `seek <step>`, `break file.c:line`,
+`break <function>`, `delete <id>`, `info breakpoints`, `print <expr>`,
+`info locals`, `info args`, `frame <n>`, `backtrace`/`bt`, `registers`,
+`where`, `fidelity`, `help`, `quit`. The web UI offers the same moves and
+breakpoints; neither has `finish`. `print` takes names, `.`/`->`, indexing,
+unary `*`/`&` and integer literals; no arithmetic or calls.
+
+## Verifying
+
+On AArch64 Linux:
+
+```sh
+make verify
+```
+
+runs these lanes in order and writes each one's log to `target/evidence/`:
+
+| Lane | What it runs |
+|---|---|
+| `versions` | kernel, rustc, cargo, gcc and glibc versions of the machine |
+| `fmt`, `clippy` | formatting check; lints with warnings as errors |
+| `examples` | builds the C fixtures |
+| `test` | `cargo test --locked --workspace`: unit tests and the integration tests that drive real processes |
+| `fuzz-smoke` | generated programs are compiled and run; does not record or replay |
+| `replay-curated` | generated programs with known expected values, through the recorder: record, observe, verify |
+| `known-bad` | the same lane with deliberate defects; passes only if each defect is reported |
+
+`make stress` (a wider seed range) and `make bench` are separate and not
+required. On a host that is not AArch64, `make host-check` runs the parts
+that need no ptrace. A lane counts as passed only where it was actually run:
+[docs/EVIDENCE.md](docs/EVIDENCE.md) records what was run, on what, with
+which result, and [docs/REPRODUCE.md](docs/REPRODUCE.md) explains how to
+repeat it.
+
+## More
+
+- [docs/REPLAY.md](docs/REPLAY.md): how recording, checkpoints and replay work
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crates and data flow
+- [docs/AARCH64.md](docs/AARCH64.md): the architecture-specific details
+- [docs/DESIGN_NOTES.md](docs/DESIGN_NOTES.md), [docs/SPIKES.md](docs/SPIKES.md): decisions and early experiments
+- [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md): draft notes for a source release candidate
+- [SPEC.md](SPEC.md): the original design document, kept as history; it differs from what shipped
 
 ## License
 
-MIT — see `LICENSE`.
+MIT, see [LICENSE](LICENSE).
