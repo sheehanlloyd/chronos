@@ -11,7 +11,7 @@ platform it was produced on. [REPRODUCE.md](REPRODUCE.md) has the setup.
 ## Lanes
 
 `make verify` runs these in order on AArch64 Linux and writes one log per
-lane to `target/evidence/`. CI is set up to run the same list.
+lane to `target/evidence/`. CI runs the same list on a native arm64 runner (`ubuntu-24.04-arm`).
 
 | Lane | Command | Checks |
 |---|---|---|

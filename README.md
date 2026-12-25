@@ -171,7 +171,8 @@ then records and replays generated C programs, comparing every step, and
 confirms that deliberately broken runs are reported. Logs go to
 `target/evidence/`. `make stress` runs more generated programs and
 `make bench` times recording and seeks. On any other Linux host,
-`make host-check` runs the tests that need no ptrace.
+`make host-check` runs the tests that need no ptrace. CI runs `make verify`
+on a native arm64 runner and `make host-check` on x86-64.
 
 Two tests are the quickest way into the design:
 

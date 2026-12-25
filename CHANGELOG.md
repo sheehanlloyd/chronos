@@ -71,5 +71,5 @@ Changes since commit `e91fbd7`.
 - New: `docs/ENGINE.md`, `docs/TESTING.md`, `docs/REPRODUCE.md`.
   `docs/UI_API.md` covers access rules, source ids and error codes.
 - Rust pinned to 1.97.0; every cargo command uses `--locked`.
-- `make verify` is a list of named lanes with one log each; CI is set up to run
+- `make verify` is a list of named lanes with one log each; CI runs
   the same lanes and keep the logs.
