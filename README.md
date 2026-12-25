@@ -39,22 +39,22 @@ Standard output:
 
 ```
 chronos: recording examples/build/loop_counter up to loop_counter.c:12 ...
-recorded 3678 instructions, 58 checkpoints. Now at the end of the recording.
-[3678/3678] 0xaaaaaaaa07a8 at examples/loop_counter.c:12
+recorded 3674 instructions, 58 checkpoints. Now at the end of the recording.
+[3674/3674] 0xaaaaaaaa07a8 at examples/loop_counter.c:12
 Type 'help' for commands.
 breakpoint 1  examples/loop_counter.c:7  at 0xaaaaaaaa076c  (100 hits in the recording)
 breakpoint 1 hit
-[996/3678] 0xaaaaaaaa076c at examples/loop_counter.c:7
+[996/3674] 0xaaaaaaaa076c at examples/loop_counter.c:7
 4851
 breakpoint 1 hit
-[986/3678] 0xaaaaaaaa076c at examples/loop_counter.c:7
+[986/3674] 0xaaaaaaaa076c at examples/loop_counter.c:7
 4753
-[980/3678] 0xaaaaaaaa077c at examples/loop_counter.c:6
-[986/3678] 0xaaaaaaaa076c at examples/loop_counter.c:7
+[980/3674] 0xaaaaaaaa077c at examples/loop_counter.c:6
+[986/3674] 0xaaaaaaaa076c at examples/loop_counter.c:7
 98
 ```
 
-A new session sits at the end of the recording (step 3678, the last line of
+A new session sits at the end of the recording (step 3674, the last line of
 `main`). The first `reverse-continue` goes back to the last time line 7
 (`counter += i;`) was about to run, where `counter` is 4851; the second goes
 one iteration further back, to 4753. `reverse-step` goes back one source

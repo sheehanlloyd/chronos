@@ -126,7 +126,7 @@ time. `chronos_server::SourceSet` implements the source-file rules above.
 // Timeline — GET /api/timeline (plus "seq"), and inside every StateUpdate
 { "recording": true,
   "current_step": 996,              // the step the session is at
-  "total_steps": 3678,              // the final step of the recording
+  "total_steps": 3674,              // the final step of the recording
   "checkpoints": [ { "id": 0, "step": 0 }, { "id": 1, "step": 64 } ],
   "hits": [ { "step": 986, "breakpoint_id": 1 }, { "step": 996, "breakpoint_id": 1 } ] | null }
 // "hits": every recorded point at a breakpoint, in step order. [] means there
@@ -140,7 +140,7 @@ time. `chronos_server::SourceSet` implements the source-file rules above.
 
 // Error — the body of every non-2xx API response
 { "error": { "code": "out_of_range",
-             "message": "step 9000 is past the end of the recording (0..=3678)" },
+             "message": "step 9000 is past the end of the recording (0..=3674)" },
   "request_id": "ui-12" }           // present only when the request carried one
 ```
 

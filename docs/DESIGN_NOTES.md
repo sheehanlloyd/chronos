@@ -149,8 +149,8 @@ transitive dependency of rustyline, not something Chronos calls.)
 - **Recording is bounded to user code by default** (`record_until(file:line)`,
   the last line of `main` for the CLI): stepping through libc's output and
   exit code adds steps and checkpoints with little debugging value. For
-  `loop_counter`, recording to the last line of `main` took 3678 steps and
-  recording to exit (`--to-exit`) 5281 on the tested configuration. A
+  `loop_counter`, recording to the last line of `main` took 3674 steps and
+  recording to exit (`--to-exit`) 5276 on the tested configuration. A
   recording to exit ends in a point with no process to inspect.
 - **Checkpoint steps are checked like any other step.** An earlier version
   skipped them when verifying, on the theory that the recorded registers

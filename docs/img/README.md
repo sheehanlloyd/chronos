@@ -32,7 +32,7 @@ node ui/tests/capture.js failed  'http://127.0.0.1:47812/?token=<token>' docs/im
 
 | File | What it shows |
 |---|---|
-| `live-end-of-recording.png` | A new session: stopped at the final recorded point (step 3678 of 3678, `examples/loop_counter.c:12`), stop reason "end of recording", `counter` = 4950. |
+| `live-end-of-recording.png` | A new session: stopped at the final recorded point (step 3674 of 3674, `examples/loop_counter.c:12`), stop reason "end of recording", `counter` = 4950. |
 | `live-reverse-seek.png` | After one click on the timeline at one ninth of its length: step 409, line 7, `counter` = 780, `i` = 40. |
 | `live-breakpoint-hit.png` | After clicking the gutter of line 7 and pressing `r` (reverse continue): "breakpoint 1 hit" at step 406, pc `0xaaaaaaaa076c`, with the breakpoint's 100 recorded hits marked on the timeline. |
 | `live-refused-target.png` | `clock_reader` calls `clock_gettime`, which the engine refuses to record: the session is FAILED and the banner shows the engine's message. |
