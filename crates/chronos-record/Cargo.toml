@@ -10,6 +10,7 @@ chronos-arch = { path = "../chronos-arch" }
 chronos-ptrace = { path = "../chronos-ptrace" }
 chronos-dwarf = { path = "../chronos-dwarf" }
 chronos-core = { path = "../chronos-core" }
+libc = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

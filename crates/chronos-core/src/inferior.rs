@@ -577,28 +577,8 @@ impl Inferior {
         Ok(reason)
     }
 
-    /// Refine a structural wait result into a semantic [`StopReason`], consulting
-    /// `siginfo` for `SIGTRAP` disambiguation.
     fn classify(&self, res: WaitResult) -> Result<StopReason> {
-        Ok(match res.outcome {
-            WaitOutcome::Exited { code } => StopReason::Exited { code },
-            WaitOutcome::Signaled { signal } => StopReason::Terminated { signal },
-            WaitOutcome::SyscallStop => StopReason::SyscallStop,
-            WaitOutcome::PtraceEvent { event } => StopReason::PtraceEvent { event },
-            WaitOutcome::Stopped { signal } => {
-                if signal == libc::SIGTRAP {
-                    let si = self.tracee.siginfo()?;
-                    match classify_sigtrap(si.si_code) {
-                        TrapKind::Breakpoint => StopReason::Breakpoint { addr: self.pc()? },
-                        TrapKind::SingleStep => StopReason::SingleStep,
-                        TrapKind::HwBreakpoint => StopReason::HwBreakpoint,
-                        TrapKind::Other(si_code) => StopReason::UnknownTrap { si_code },
-                    }
-                } else {
-                    StopReason::Signal { signal }
-                }
-            }
-        })
+        classify_stop(&self.tracee, res)
     }
 
     fn ensure_alive(&self) -> Result<()> {
@@ -637,20 +617,38 @@ impl Inferior {
         }
     }
 
+    /// Record that the current tracee has exited, so later execution requests fail
+    /// with [`CoreError::Exited`] instead of touching a process that is gone.
+    pub fn mark_exited(&mut self) {
+        self.alive = false;
+    }
+
     /// Single-step exactly one instruction with no breakpoint handling or hit
-    /// accounting — the primitive the replay engine steps with over clean forks.
+    /// accounting — the primitive the recorder steps the live target with.
     pub fn raw_step(&mut self) -> Result<StopReason> {
         self.ensure_alive()?;
-        self.tracee.single_step(0)?;
-        let res = self
-            .tracee
-            .wait(0)?
-            .ok_or_else(|| CoreError::Unexpected("no state change on raw step".into()))?;
-        let reason = self.classify(res)?;
+        let reason = step_tracee(&mut self.tracee)?;
         if reason.is_terminal() {
             self.alive = false;
         }
         Ok(reason)
+    }
+
+    /// The message attached to the current ptrace event stop — for a
+    /// clone/fork/vfork event, the pid of the process the target just created.
+    pub fn event_msg(&self) -> Result<u64> {
+        Ok(self.tracee.event_msg()?)
+    }
+
+    /// The rule for computing the canonical frame address at `pc`, from the unwind
+    /// information that covers it. `None` when `pc` has no unwind information.
+    ///
+    /// Two execution points in the same activation of a function have the same
+    /// CFA, and a callee's CFA is lower than its caller's (the stack grows down),
+    /// which is what makes the CFA usable as a frame-depth measure.
+    pub fn cfa_rule_at(&self, pc: VirtAddr) -> Result<Option<chronos_dwarf::CfaRule>> {
+        let module_pc = self.translator.to_module(pc).raw();
+        Ok(self.unwind_info.row_for(module_pc)?.map(|row| row.cfa))
     }
 
     /// Write the original instruction back for every inserted breakpoint.
@@ -699,6 +697,42 @@ impl Inferior {
             .map(|b| b.virt)
             .collect()
     }
+}
+
+/// Refine a structural wait result for `tracee` into a semantic [`StopReason`],
+/// consulting `siginfo` to tell the kinds of `SIGTRAP` apart.
+pub fn classify_stop(tracee: &Tracee, res: WaitResult) -> Result<StopReason> {
+    Ok(match res.outcome {
+        WaitOutcome::Exited { code } => StopReason::Exited { code },
+        WaitOutcome::Signaled { signal } => StopReason::Terminated { signal },
+        WaitOutcome::SyscallStop => StopReason::SyscallStop,
+        WaitOutcome::PtraceEvent { event } => StopReason::PtraceEvent { event },
+        WaitOutcome::Stopped { signal } => {
+            if signal == libc::SIGTRAP {
+                let si = tracee.siginfo()?;
+                match classify_sigtrap(si.si_code) {
+                    TrapKind::Breakpoint => StopReason::Breakpoint {
+                        addr: VirtAddr(tracee.get_regs()?.pc),
+                    },
+                    TrapKind::SingleStep => StopReason::SingleStep,
+                    TrapKind::HwBreakpoint => StopReason::HwBreakpoint,
+                    TrapKind::Other(si_code) => StopReason::UnknownTrap { si_code },
+                }
+            } else {
+                StopReason::Signal { signal }
+            }
+        }
+    })
+}
+
+/// Single-step a bare tracee one instruction and classify the resulting stop. No
+/// breakpoint handling: this is what the replay engine steps clean forks with.
+pub fn step_tracee(tracee: &mut Tracee) -> Result<StopReason> {
+    tracee.single_step(0)?;
+    let res = tracee
+        .wait(0)?
+        .ok_or_else(|| CoreError::Unexpected("no state change on single step".into()))?;
+    classify_stop(tracee, res)
 }
 
 /// Adapter that lets the generic unwinder read this inferior's CFI, translate

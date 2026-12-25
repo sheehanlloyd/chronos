@@ -69,6 +69,9 @@ pub struct DwarfInfo {
     pub subprograms: Vec<Subprogram>,
     /// The resolved type table.
     pub types: TypeIndex,
+    /// File-scope variables that have a location, as `(compilation-unit index,
+    /// variable)`. Declarations without storage (`extern`) are not listed.
+    pub globals: Vec<(usize, Variable)>,
 }
 
 impl DwarfInfo {
@@ -82,6 +85,7 @@ impl DwarfInfo {
                 let unit = dwarf.unit(header)?;
                 collect_types(dwarf, &unit, unit_index, &mut info.types)?;
                 collect_subprograms(dwarf, &unit, unit_index, &mut info.subprograms)?;
+                collect_globals(dwarf, &unit, unit_index, &mut info.globals)?;
                 unit_index += 1;
             }
             Ok(())
@@ -101,6 +105,21 @@ impl DwarfInfo {
             .iter()
             .filter(|s| s.contains(addr.raw()))
             .min_by_key(|s| s.high_pc - s.low_pc)
+    }
+
+    /// A file-scope variable by name. When several compilation units define one
+    /// with this name (file-local `static`s), the one in `prefer_unit` wins,
+    /// otherwise the first found.
+    pub fn global_by_name(&self, name: &str, prefer_unit: Option<usize>) -> Option<&Variable> {
+        let mut matching = self.globals.iter().filter(|(_, v)| v.name == name);
+        let first = matching.next()?;
+        if Some(first.0) == prefer_unit {
+            return Some(&first.1);
+        }
+        matching
+            .find(|(unit, _)| Some(*unit) == prefer_unit)
+            .map(|(_, v)| v)
+            .or(Some(&first.1))
     }
 
     /// A subprogram by exact name.
@@ -316,6 +335,39 @@ fn walk_for_subprograms(
     let mut children = node.children();
     while let Some(child) = children.next()? {
         walk_for_subprograms(dwarf, unit, unit_index, child, out)?;
+    }
+    Ok(())
+}
+
+/// Collect the variables declared directly under the compilation unit that have
+/// storage (a `DW_AT_location`). Their scope is the whole address space.
+fn collect_globals(
+    dwarf: &gimli::Dwarf<Reader<'_>>,
+    unit: &gimli::Unit<Reader<'_>>,
+    unit_index: usize,
+    out: &mut Vec<(usize, Variable)>,
+) -> Result<()> {
+    let mut tree = unit.entries_tree(None)?;
+    let root = tree.root()?;
+    let mut children = root.children();
+    while let Some(child) = children.next()? {
+        let ce = child.entry();
+        if ce.tag() != gimli::DW_TAG_variable {
+            continue;
+        }
+        let Some(location) = location_of(ce) else {
+            continue;
+        };
+        out.push((
+            unit_index,
+            Variable {
+                name: name_of(dwarf, unit, ce).unwrap_or_default(),
+                ty: type_ref(ce, unit_index),
+                location: Some(location),
+                scope: (0, u64::MAX),
+                is_param: false,
+            },
+        ));
     }
     Ok(())
 }

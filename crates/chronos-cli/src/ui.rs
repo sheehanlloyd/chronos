@@ -85,7 +85,7 @@ impl RecorderBackend {
         let pc = self
             .rec
             .as_ref()
-            .and_then(|r| r.inferior().pc().ok())
+            .and_then(|r| r.pc().ok())
             .map(|p| format!("{p}"));
         let hit = pc.and_then(|pc| self.breakpoints.iter().find(|b| b.addr == pc));
         match hit {
@@ -115,8 +115,9 @@ impl RecorderBackend {
 
     fn current_location(&self) -> Option<Location> {
         let rec = self.rec.as_ref()?;
-        let pc = rec.inferior().pc().ok()?;
-        let row = rec.inferior().source_at(pc)?;
+        let inf = rec.inferior().ok()?;
+        let pc = inf.pc().ok()?;
+        let row = inf.source_at(pc)?;
         let (source_id, file) = self.source_ref(&row.file);
         Some(Location {
             source_id,
@@ -167,9 +168,7 @@ impl RecorderBackend {
                 self.last_reason = StopReason::Step;
             }
             Command::Stepi => {
-                let s = rec.current_step();
-                rec.seek((s + 1).min(rec.total_steps()))
-                    .map_err(|e| engine(&e))?;
+                rec.stepi().map_err(|e| engine(&e))?;
                 self.last_reason = StopReason::Step;
             }
             Command::Continue => {
@@ -189,16 +188,23 @@ impl RecorderBackend {
                 self.last_reason = self.reason_after_continue(false);
             }
             Command::Break(BreakTarget::Line { file, line }) => {
-                let addr = rec
-                    .add_reverse_breakpoint(file, u64::from(*line))
+                let engine_id = rec
+                    .add_breakpoint(file, u64::from(*line))
                     .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e.to_string()))?;
+                let addr = rec
+                    .breakpoints()
+                    .into_iter()
+                    .find(|b| b.id == engine_id)
+                    .and_then(|b| b.addrs.first().copied())
+                    .map(|a| a.to_string())
+                    .unwrap_or_default();
                 let id = self.next_bp;
                 self.next_bp += 1;
                 self.breakpoints.push(UiBreakpoint {
                     id,
                     file: basename(file),
                     line: *line,
-                    addr: format!("{addr}"),
+                    addr,
                 });
             }
             Command::Break(BreakTarget::Function(_)) => {
@@ -253,7 +259,7 @@ impl chronos_server::DebugBackend for RecorderBackend {
         let pc = self
             .rec
             .as_ref()
-            .and_then(|r| r.inferior().pc().ok())
+            .and_then(|r| r.pc().ok())
             .map(|p| format!("{p}"))
             .unwrap_or_default();
         let status = if self.rec.is_some() {
@@ -288,7 +294,8 @@ impl chronos_server::DebugBackend for RecorderBackend {
             return Vec::new();
         };
         rec.inferior()
-            .backtrace()
+            .ok()
+            .and_then(|inf| inf.backtrace().ok())
             .unwrap_or_default()
             .into_iter()
             .map(|f| {
@@ -316,7 +323,13 @@ impl chronos_server::DebugBackend for RecorderBackend {
                 locals: Vec::new(),
             };
         };
-        let _ = rec.inferior_mut().select_frame(frame);
+        let _ = rec.select_frame(frame);
+        let Ok(inf) = rec.inferior() else {
+            return LocalsResponse {
+                args: Vec::new(),
+                locals: Vec::new(),
+            };
+        };
         let to_wire = |v: Vec<(String, String, String)>| {
             v.into_iter()
                 .map(|(name, ty, value)| Variable {
@@ -327,8 +340,8 @@ impl chronos_server::DebugBackend for RecorderBackend {
                 })
                 .collect()
         };
-        let args = rec.inferior().frame_variables(true).unwrap_or_default();
-        let locals = rec.inferior().frame_variables(false).unwrap_or_default();
+        let args = inf.frame_variables(true).unwrap_or_default();
+        let locals = inf.frame_variables(false).unwrap_or_default();
         LocalsResponse {
             args: to_wire(args),
             locals: to_wire(locals),
@@ -340,7 +353,8 @@ impl chronos_server::DebugBackend for RecorderBackend {
         let regs = self
             .rec
             .as_ref()
-            .and_then(|r| r.inferior().registers().ok())
+            .and_then(|r| r.inferior().ok())
+            .and_then(|inf| inf.registers().ok())
             .unwrap_or_default();
         let gprs = (0..31)
             .map(|i| Gpr {
