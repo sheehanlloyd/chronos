@@ -100,18 +100,23 @@ impl Inferior {
     }
 
     /// Look up a named variable in scope in a frame and evaluate its location.
+    /// Locals and parameters of the frame's function shadow file-scope variables;
+    /// among file-scope variables the frame's own compilation unit is preferred.
     fn eval_named(&self, name: &str, frame: &StackFrame) -> Result<Eval> {
         let module_pc = self.frame_lookup_module(frame);
-        let sp = self
-            .dwarf_info()
-            .subprogram_at(module_pc)
-            .ok_or_else(|| CoreError::Unexpected("no function debug info for this frame".into()))?;
+        let sp = self.dwarf_info().subprogram_at(module_pc);
         // Prefer the innermost in-scope variable of that name.
-        let var = sp
-            .variables
-            .iter()
-            .filter(|v| v.name == name && in_scope(v.scope, module_pc.raw()))
-            .min_by_key(|v| v.scope.1 - v.scope.0)
+        let local = sp.and_then(|sp| {
+            sp.variables
+                .iter()
+                .filter(|v| v.name == name && in_scope(v.scope, module_pc.raw()))
+                .min_by_key(|v| v.scope.1 - v.scope.0)
+        });
+        let var = local
+            .or_else(|| {
+                self.dwarf_info()
+                    .global_by_name(name, sp.map(|sp| sp.unit_index))
+            })
             .ok_or_else(|| CoreError::Unexpected(format!("no variable named '{name}' in scope")))?;
         let expr =
             match &var.location {

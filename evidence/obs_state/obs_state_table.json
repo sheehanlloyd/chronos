@@ -1,0 +1,58 @@
+{
+  "arrivals_by_boundary": {
+    "after_checkpoint": 1,
+    "before_checkpoint": 1,
+    "checkpoint": 2,
+    "final": 1,
+    "interior": 57
+  },
+  "arrivals_observed": 62,
+  "comparisons_by_field": {
+    "flag:c": 10,
+    "flag:n": 10,
+    "flag:v": 10,
+    "flag:z": 10,
+    "reg:x10": 10,
+    "reg:x11": 2,
+    "reg:x9": 10,
+    "var:i": 96,
+    "var:node->acc": 112,
+    "var:node->delta": 112,
+    "var:node->id": 112,
+    "var:obs_global": 114,
+    "var:obs_local": 114,
+    "var:obs_marker": 114
+  },
+  "disagreements": 0,
+  "environment": {
+    "arch": "aarch64",
+    "cpu_implementer": "0x00",
+    "kernel": "6.8.0-155-generic",
+    "os": "linux",
+    "platform_product": "QEMU Virtual Machine",
+    "platform_vendor": "QEMU",
+    "qemu_guest": true,
+    "real_arm64_hardware": "no",
+    "software_emulated_cpu": true
+  },
+  "field_comparisons": 836,
+  "routes_per_arrival": 2,
+  "strict_verify": {
+    "acquisition_errors": [],
+    "by_boundary": {
+      "after_checkpoint": 65,
+      "before_checkpoint": 64,
+      "checkpoint": 64,
+      "final": 1,
+      "interior": 3963,
+      "start": 1
+    },
+    "failed_points": [],
+    "mismatches": [],
+    "mode": "strict",
+    "points_checked": 4158,
+    "retries": 0
+  },
+  "test": "obs_state_engine::recording_matches_the_table_at_every_named_point",
+  "total_steps": 4157
+}

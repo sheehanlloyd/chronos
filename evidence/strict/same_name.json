@@ -1,0 +1,35 @@
+{
+  "test": "replay_fidelity::strict_every_point_same_name",
+  "environment": {
+    "arch": "aarch64",
+    "kernel": "6.8.0-155-generic",
+    "platform_vendor": "QEMU",
+    "software_emulated_cpu": true,
+    "real_arm64_hardware": "no"
+  },
+  "fixture": "same_name",
+  "mode": "strict",
+  "stride": 1,
+  "boundaries_included": true,
+  "attempts_per_point": 1,
+  "total_steps": 19,
+  "final_point": "live (stop location)",
+  "checkpoints": 1,
+  "checkpoint_interval": 64,
+  "timer_reads": 0,
+  "syscall_steps": 0,
+  "points_checked": 20,
+  "points_by_boundary": {
+    "start": 1,
+    "checkpoint": 0,
+    "before_checkpoint": 0,
+    "after_checkpoint": 1,
+    "interior": 17,
+    "final": 1
+  },
+  "mismatching_fields": 0,
+  "acquisition_errors": 0,
+  "failed_points": 0,
+  "retries": 0,
+  "strict_pass": true
+}

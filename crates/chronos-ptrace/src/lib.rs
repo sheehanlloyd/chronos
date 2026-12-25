@@ -1,6 +1,8 @@
-//! Safe wrapper over raw `ptrace` for AArch64 Linux. **All `unsafe` in the Chronos
-//! workspace lives in this crate** (confined further to [`raw`] and the child side
-//! of [`Tracee::launch`]); every other crate builds on the safe API here.
+//! Safe wrapper over raw `ptrace` for AArch64 Linux. **All `unsafe` in the
+//! debugger itself lives in this crate** (confined further to [`raw`] and the
+//! child side of [`Tracee::launch`]); the other debugger crates build on the safe
+//! API here. The benchmark tool and the test harness, which are not part of the
+//! debugger, make a few direct libc calls of their own.
 //!
 //! # Responsibilities
 //! - Launch a target under `ptrace` with ASLR disabled and stop it at its first
@@ -28,7 +30,7 @@ pub mod mem;
 pub mod raw;
 pub mod wait;
 
-pub use checkpoint::{open_file_fds, read_fd_offset};
+pub use checkpoint::{open_file_fds, read_fd_offset, StraySignal};
 pub use error::{PtraceError, Result};
 pub use wait::{PtraceEvent, WaitOutcome, WaitResult};
 
@@ -45,6 +47,19 @@ pub const DEFAULT_OPTIONS: libc::c_int = libc::PTRACE_O_EXITKILL
     | libc::PTRACE_O_TRACECLONE
     | libc::PTRACE_O_TRACEFORK
     | libc::PTRACE_O_TRACEVFORK;
+
+/// Which process group a launched target runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessGroup {
+    /// The debugger's own group. The terminal's signals (Ctrl-C, Ctrl-Z, a
+    /// resize) reach the target and the target can read the terminal: what a
+    /// live, forward-only session wants.
+    Inherit,
+    /// A new group led by the target. Signals the terminal sends to the
+    /// foreground group do not reach the target or anything cloned from it:
+    /// what a recording wants, since signals are not recorded.
+    Own,
+}
 
 /// A handle to a traced process (a launched target or a checkpoint).
 ///
@@ -82,13 +97,24 @@ impl Tracee {
         self.pid
     }
 
+    /// Launch `program` with `args` (not including the program name) under ptrace,
+    /// in the debugger's process group. See [`Tracee::launch_in`].
+    pub fn launch(program: &str, args: &[String]) -> Result<Tracee> {
+        Tracee::launch_in(program, args, ProcessGroup::Inherit)
+    }
+
     /// Launch `program` with `args` (not including the program name) under ptrace.
     ///
-    /// The child disables ASLR via `personality(ADDR_NO_RANDOMIZE)`, calls
-    /// `PTRACE_TRACEME`, and `execvp`s the program; the parent waits for the
-    /// resulting exec stop and applies [`DEFAULT_OPTIONS`]. On return the tracee is
-    /// stopped at its entry point.
-    pub fn launch(program: &str, args: &[String]) -> Result<Tracee> {
+    /// The child disables ASLR via `personality(ADDR_NO_RANDOMIZE)`, asks to be
+    /// killed if the debugger dies (`PR_SET_PDEATHSIG`), moves to its own process
+    /// group when `group` says so, calls `PTRACE_TRACEME`, and `execvp`s the
+    /// program; the parent waits for the resulting exec stop and applies
+    /// [`DEFAULT_OPTIONS`]. On return the tracee is stopped at its entry point.
+    ///
+    /// The target dies with the debugger whichever group it is in: from the
+    /// first stop on through `PTRACE_O_EXITKILL`, and before that through the
+    /// parent-death signal.
+    pub fn launch_in(program: &str, args: &[String], group: ProcessGroup) -> Result<Tracee> {
         // Build all C strings before forking: after fork the child may only call
         // async-signal-safe functions, so no allocation there.
         let c_program = CString::new(program).map_err(|e| PtraceError::Launch {
@@ -106,9 +132,12 @@ impl Tracee {
         let mut argv: Vec<*const libc::c_char> = c_args.iter().map(|c| c.as_ptr()).collect();
         argv.push(std::ptr::null());
 
+        // SAFETY: getpid is a plain system call.
+        let debugger = unsafe { libc::getpid() };
         // SAFETY: fork is async-signal-safe; the child branch below calls only
-        // async-signal-safe functions (personality, ptrace, execvp, _exit) and
-        // touches only pre-forked, already-allocated data.
+        // async-signal-safe functions (personality, prctl, getppid, setpgid,
+        // ptrace, execvp, _exit) and touches only pre-forked, already-allocated
+        // data.
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             return Err(PtraceError::Launch {
@@ -121,29 +150,47 @@ impl Tracee {
             // SAFETY: async-signal-safe syscalls on pre-forked data.
             unsafe {
                 libc::personality(libc::ADDR_NO_RANDOMIZE as libc::c_ulong);
-                raw::traceme();
+                // Die with the debugger even before it has set EXITKILL. If the
+                // debugger is already gone the signal will never come, so check.
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+                if libc::getppid() != debugger {
+                    libc::_exit(125);
+                }
+                if group == ProcessGroup::Own && libc::setpgid(0, 0) == -1 {
+                    libc::_exit(125);
+                }
+                if raw::traceme() == -1 {
+                    // Never run the program untraced.
+                    libc::_exit(126);
+                }
                 libc::execvp(c_program.as_ptr(), argv.as_ptr());
                 // execvp only returns on failure.
                 libc::_exit(127);
             }
         }
 
-        let pid = Pid(pid);
-        // Wait for the initial stop (the exec SIGTRAP, before options are set).
-        let initial = wait::wait(pid, 0)?;
-        match initial.map(|r| r.outcome) {
-            Some(WaitOutcome::Stopped { .. }) | Some(WaitOutcome::PtraceEvent { .. }) => {}
-            other => {
-                tracing::error!(target: "chronos::launch", ?other, "unexpected initial stop");
-            }
-        }
-        raw::set_options(pid, DEFAULT_OPTIONS)?;
-        tracing::info!(target: "chronos::launch", pid = pid.as_raw(), program, "target launched and stopped at entry");
-        Ok(Tracee {
-            pid,
+        // From here the handle owns the child, so every early return kills and
+        // reaps it.
+        let mut tracee = Tracee {
+            pid: Pid(pid),
             reap_on_drop: true,
             exited: false,
-        })
+        };
+        // Wait for the initial stop (the exec SIGTRAP, before options are set).
+        match tracee.wait(0)?.map(|r| r.outcome) {
+            Some(WaitOutcome::Stopped { .. }) | Some(WaitOutcome::PtraceEvent { .. }) => {}
+            other => {
+                return Err(PtraceError::Launch {
+                    program: program.to_string(),
+                    source: std::io::Error::other(format!(
+                        "target did not stop at exec: {other:?}"
+                    )),
+                })
+            }
+        }
+        raw::set_options(tracee.pid, DEFAULT_OPTIONS)?;
+        tracing::info!(target: "chronos::launch", pid = tracee.pid.as_raw(), program, "target launched and stopped at entry");
+        Ok(tracee)
     }
 
     /// Fetch the general-purpose register file (`NT_PRSTATUS`). Rejects a short
@@ -309,17 +356,13 @@ impl Tracee {
         Ok(r)
     }
 
-    /// Kill the tracee with `SIGKILL` and reap it. Idempotent-ish: safe to call on
-    /// an already-exited tracee (the reap is best-effort).
+    /// Kill the tracee with `SIGKILL` and reap it. Safe to call on an
+    /// already-exited tracee, where it does nothing.
     pub fn kill(&mut self) -> Result<()> {
         if self.exited {
             return Ok(());
         }
-        // SAFETY: kill is a plain syscall on a pid we own.
-        unsafe { libc::kill(self.pid.as_raw(), libc::SIGKILL) };
-        let mut status = 0;
-        // SAFETY: reaping our own child; status is a live owned int.
-        unsafe { libc::waitpid(self.pid.as_raw(), &mut status, 0) };
+        kill_and_reap(self.pid);
         self.exited = true;
         Ok(())
     }
@@ -328,13 +371,38 @@ impl Tracee {
 impl Drop for Tracee {
     fn drop(&mut self) {
         if self.reap_on_drop && !self.exited {
-            // SAFETY: best-effort teardown of a process we own; failures are ignored
-            // because a destructor cannot propagate them.
-            unsafe {
-                libc::kill(self.pid.as_raw(), libc::SIGKILL);
-                let mut status = 0;
-                libc::waitpid(self.pid.as_raw(), &mut status, 0);
+            kill_and_reap(self.pid);
+        }
+    }
+}
+
+/// Kill a process this debugger traces (or parents) with `SIGKILL` and wait until
+/// it is actually gone.
+///
+/// The wait loops because a traced process can report one more stop before the
+/// kill takes effect; only an exit/termination status (or the kernel saying there
+/// is nothing left to wait for) ends it. `__WALL` makes the wait match clone
+/// children regardless of their exit signal. Failures are ignored: this is
+/// teardown, and the only outcome that matters is that the pid no longer exists.
+pub fn kill_and_reap(pid: Pid) {
+    // SAFETY: kill is a plain syscall on a pid this debugger owns.
+    unsafe { libc::kill(pid.as_raw(), libc::SIGKILL) };
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: waitpid writes the status through the pointer; `status` is a live
+        // owned int.
+        let ret = unsafe { libc::waitpid(pid.as_raw(), &mut status, libc::__WALL) };
+        if ret == -1 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
             }
+            break;
+        }
+        if matches!(
+            wait::decode(status),
+            WaitOutcome::Exited { .. } | WaitOutcome::Signaled { .. }
+        ) {
+            break;
         }
     }
 }

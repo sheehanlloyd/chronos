@@ -2,7 +2,7 @@
 //!
 //! Supported: identifiers, integer literals, field access (`.` and `->`), array
 //! indexing (`[]`), and unary `*` (dereference) and `&` (address-of). Arithmetic
-//! and function calls are intentionally unsupported (stated in the README).
+//! and function calls are intentionally unsupported.
 
 use crate::error::{CoreError, Result};
 

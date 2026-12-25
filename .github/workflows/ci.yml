@@ -1,6 +1,13 @@
-# Chronos CI: the single reviewer command, on real AArch64 hardware.
-# SPEC §6: `make verify` runs fmt check, clippy -D warnings, the examples
-# build, all workspace tests, and a bounded 60-second fuzz run.
+# Chronos CI.
+#
+# verify      AArch64 Linux runner. Runs the lanes of `make verify`, one named
+#             step per lane, and keeps every lane's log.
+# host-check  x86-64 runner. Runs the parts that need no AArch64 (server/UI
+#             contract tests, the test tooling's own tests) and checks the
+#             build message for other targets.
+#
+# Every lane runs even if an earlier one failed, and the logs and versions.txt
+# are uploaded on every run.
 name: CI
 
 on:
@@ -15,34 +22,93 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: never
+  # Must equal VERIFY_LANES in the Makefile; the first verify step checks it.
+  VERIFY_LANES: versions fmt clippy examples test fuzz-smoke replay-curated known-bad
+
 jobs:
   verify:
-    name: make verify (aarch64)
+    name: make verify (native aarch64)
     # Chronos is AArch64-only; ubuntu-24.04-arm is a native arm64 runner.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
-      # rust-toolchain.toml pins the channel (stable) and components
-      # (clippy, rustfmt); this installs exactly that toolchain.
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # The version comes from rust-toolchain.toml and nowhere else.
+      - name: Install the pinned Rust toolchain
+        run: bash scripts/ci_install_toolchain.sh
 
-      - name: Cache cargo registry and build artifacts
+      - name: Cache cargo registry and build output
         uses: Swatinem/rust-cache@v2
+
+      - name: CI steps match the lanes of make verify
+        run: test "$(make -s print-verify-lanes)" = "$VERIFY_LANES"
+
+      - name: "lane: versions (kernel, rustc, cargo, gcc, glibc)"
+        run: make versions
+
+      - name: "lane: fmt"
+        if: ${{ !cancelled() }}
+        run: make fmt
+
+      - name: "lane: clippy (-D warnings)"
+        if: ${{ !cancelled() }}
+        run: make clippy
+
+      - name: "lane: examples (C fixtures)"
+        if: ${{ !cancelled() }}
+        run: make examples
+
+      - name: "lane: test (workspace unit and integration tests)"
+        if: ${{ !cancelled() }}
+        run: make test
+
+      - name: "lane: fuzz-smoke (generated programs compile and run)"
+        if: ${{ !cancelled() }}
+        run: make fuzz-smoke
+
+      - name: "lane: replay-curated (generated programs through the recorder)"
+        if: ${{ !cancelled() }}
+        run: make replay-curated
+
+      - name: "lane: known-bad (wrong observations must be reported)"
+        if: ${{ !cancelled() }}
+        run: make known-bad
+
+      - name: Keep lane logs and failure artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          # Fuzz artifacts land under target/fuzz; don't cache them.
-          cache-directories: ""
+          name: verify-aarch64-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 90
+          path: |
+            target/evidence/
+            target/fuzz-artifacts/
 
-      - name: Show versions
-        run: |
-          uname -m
-          rustc --version
-          cargo --version
-          gcc --version | head -1
+  host-check:
+    name: host checks (x86-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: make verify
-        run: make verify
+      - name: Install the pinned Rust toolchain
+        run: bash scripts/ci_install_toolchain.sh
+
+      - name: Cache cargo registry and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: make host-check
+        run: make host-check
+
+      - name: Keep logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-check-x86_64-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 90
+          path: target/evidence/

@@ -1,0 +1,15 @@
+{
+  "test": "replay_fidelity::unavailable_state_fails_strict_as_an_acquisition_error",
+  "environment": {
+    "arch": "aarch64",
+    "kernel": "6.8.0-155-generic",
+    "platform_vendor": "QEMU",
+    "software_emulated_cpu": true,
+    "real_arm64_hardware": "no"
+  },
+  "fixture": "loop_counter",
+  "deliberate_fault": "every state read at step 503 fails",
+  "runs": [
+    { "mode": "strict", "points_checked": 1007, "failed_points": 1, "mismatching_fields": 0, "acquisition_errors": 1, "retries": 0, "passes_strict_lane": false, "reported_as": "STRICT FAIL (1 point(s) failed: 0 mismatching field(s), 1 acquisition error(s))" }
+  ]
+}

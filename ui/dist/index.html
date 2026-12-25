@@ -10,6 +10,7 @@
 <body>
   <header id="topbar">
     <div id="brand">chronos<span id="brand-arrow">&#x21ba;</span></div>
+    <span id="mock-badge" title="simulated data from the mock backend, not a real program" hidden>MOCK DATA</span>
     <div id="controls">
       <div class="ctl-group" id="ctl-reverse" title="reverse execution">
         <button data-cmd="reverse_continue" title="reverse continue  (r)">&#x23ee;&#xfe0e; rc</button>
@@ -25,17 +26,19 @@
     </div>
     <div id="status-area">
       <span id="status-pill" class="pill">connecting</span>
-      <span id="stop-reason" class="dim"></span>
+      <span id="stop-reason"></span>
       <span id="cur-loc" class="mono"></span>
       <span id="cur-pc" class="mono dim"></span>
     </div>
   </header>
 
+  <div id="banner" role="alert" hidden></div>
+
   <main id="layout">
     <section class="panel" id="source-panel">
       <header class="panel-head">
         <span id="source-title">source</span>
-        <span class="dim panel-hint">click gutter to toggle breakpoint</span>
+        <span id="source-hint" class="dim panel-hint">click gutter to toggle breakpoint</span>
       </header>
       <div id="source" class="mono"></div>
     </section>

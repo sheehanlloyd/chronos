@@ -1,5 +1,5 @@
 //! ELF and DWARF parsing for Chronos: object loading, load-base resolution and
-//! address translation, and (in later milestones) line tables, the DIE index,
+//! address translation, line tables, the DIE index,
 //! the type model, CFI unwinding, and the DWARF location evaluator.
 //!
 //! # Responsibilities

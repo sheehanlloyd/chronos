@@ -7,7 +7,7 @@
 //! AArch64 surface Chronos needs — `GETREGSET`/`SETREGSET` with `NT_PRSTATUS`, the
 //! `NT_ARM_SYSTEM_CALL` regset for syscall cancellation, and `POKETEXT` for code
 //! writes — is either not exposed or not uniform across `nix`'s versions. Keeping
-//! the raw calls here confines all such `unsafe` to one small, audited module.
+//! the raw calls here confines all such `unsafe` to one small module.
 
 use crate::error::{PtraceError, Result};
 use chronos_arch::{Pid, VirtAddr};

@@ -1,0 +1,6 @@
+cargo run --release -p chronos-bench -- --fixture long --iterations 2 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 --out-dir evidence/bench/bench_long-clean --environment "<machine>"
+
+# The stored numbers are from Ubuntu 24.04 ARM64 (kernel 6.8.0-155-generic) in a QEMU guest: software-emulated CPU, 4 cores, 6 GB, on an x86_64 host, with nothing else running in the guest.
+# One recording of this fixture takes about eight minutes under emulation, so the run has 2 iterations instead of the default 5, with 32 seeks and 16 reverse-continues per iteration instead of 64 and 32.
+# --checkpoint-interval 512: at the default of 64 the cap of 1024 checkpoints is reached after 65,536 steps, and this recording is 327,727 steps.
+# summary.json records uncommitted changes in the working tree; they were the result files of the earlier benchmark runs under evidence/bench/.

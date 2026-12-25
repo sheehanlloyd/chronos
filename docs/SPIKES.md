@@ -1,5 +1,14 @@
 # Phase 0 spikes — empirical results
 
+**Historical record.** These are the notes of one-off experiments made before
+the debugger was written, on the development machine of the time. The spike
+programs are not in the repository and the experiments are not repeated by the
+test suite or CI. "Confirms SPEC" refers to the original design document
+(`SPEC.md`). Two conclusions below did not carry through to what ships:
+spike 6 (file offsets can be restored) and spike 7 (the vDSO can be patched)
+describe mechanisms that were shown possible and are **not implemented**;
+targets that need them are refused or unsupported. See `docs/REPLAY.md`.
+
 Facts Chronos relies on were checked against this kernel before the debugger
 itself was written. Early checks were small throwaway C programs; the gimli
 CFA and crate-API checks were a short Rust probe whose results are folded into
@@ -113,4 +122,5 @@ All eight local spikes matched the AArch64 assumptions in `SPEC.md`. The one
 surprise (spike 3: I-cache staleness not reproducing as expected) is documented
 and does not change the design, which already routes code writes through
 `PTRACE_POKETEXT`. The two highest-risk items — syscall cancellation (spike 4)
-and vDSO patching (spike 7) — both worked on this kernel.
+and vDSO patching (spike 7) — both worked on this kernel as experiments. Neither
+is used by the shipped replay engine.

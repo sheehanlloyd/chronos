@@ -45,7 +45,7 @@ pub fn format_examine(addr: u64, bytes: &[u8]) -> String {
         let mut word = [0u8; 8];
         word[..chunk.len()].copy_from_slice(chunk);
         out.push_str(&format!("{a:#018x}: {:#018x}\n", u64::from_le_bytes(word)));
-        a += 8;
+        a = a.wrapping_add(8);
     }
     out.trim_end().to_string()
 }

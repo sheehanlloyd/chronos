@@ -1,5 +1,37 @@
 # Chronos — design specification (AArch64 Linux)
 
+> This is the original design document, written before the code and kept as
+> design history. Current behaviour is described in [README.md](README.md),
+> [docs/ENGINE.md](docs/ENGINE.md), [docs/UI_API.md](docs/UI_API.md) and
+> [docs/REPLAY.md](docs/REPLAY.md).
+
+## Differences from this design
+
+| Section | Design | What the code does | See |
+|---|---|---|---|
+| §1, §2 | Kernel 5.10+ | Tested on kernel 6.8 | [REPRODUCE.md](docs/REPRODUCE.md) |
+| §1 | Static or dynamic targets | Tested with dynamically linked programs | [ENGINE.md §6](docs/ENGINE.md#6-supported-targets) |
+| §1, §6.3, §6.4 | System-call results logged and calls nullified on replay; output suppressed | Replay re-executes every system call, output included | [REPLAY.md](docs/REPLAY.md) |
+| §2 | Stable Rust; `memmap2`, `nix` | Rust pinned to 1.97.0; the ELF is read into a buffer and ptrace goes through `libc` | [DESIGN_NOTES.md](docs/DESIGN_NOTES.md) |
+| §5 M0 | Build guard on `target_arch` | Guard on architecture and OS | `crates/chronos-arch/src/lib.rs` |
+| §5 M1 | Threads rejected at launch | Thread or process creation stops the recording with an `Unsupported` error when it happens | [ENGINE.md §6](docs/ENGINE.md#6-supported-targets) |
+| §6.1 | Execution point = (checkpoint id, steps since checkpoint) | One global step number | [ENGINE.md §1](docs/ENGINE.md#1-execution-points) |
+| §6.2 | `clone` with `SIGCHLD` through an existing `SVC` in libc; exponentially thinned checkpoints; file offsets restored with `lseek` | `clone` with `CLONE_PARENT` and exit signal 0 through an `SVC` patched at the PC; a checkpoint every 64 steps up to 1024; checkpoints share file offsets | [ENGINE.md §2, §7](docs/ENGINE.md#2-state) |
+| §6.4 | `MRS` timer reads patched with `BRK` after a static scan | Each instruction is decoded while single-stepping and the recorded value is injected after the step | [REPLAY.md](docs/REPLAY.md) |
+| §6.4 | vDSO entry points patched; file offsets recorded | Programs that import a listed clock or input function are refused with a clear error | [REPLAY.md](docs/REPLAY.md#supported-targets) |
+| §6.4 | Signals recorded and re-delivered; `MAP_SHARED` rejected | A signal delivery stops the recording with an `Unsupported` error; shared mappings are shared with checkpoints | [REPLAY.md](docs/REPLAY.md#supported-targets) |
+| §6.5 | Reverse-continue replays from a checkpoint to find hits; breakpoints are patched instructions | Hits are found in the recorded PC of every step, followed by one seek | [ENGINE.md §5](docs/ENGINE.md#5-breakpoints) |
+| §6.5 | `file_io` and `clock_reader` replay | Both are refused, and the tests check the refusal | [REPLAY.md](docs/REPLAY.md#supported-targets) |
+| §5 M7 | Demo on `use_after_free` | The documented session uses `loop_counter` | [README.md](README.md) |
+| §6 | Fidelity check on registers and a hash of writable memory at checkpoints and system calls | x0–x30, SP, PC and NZCV are compared at the target of every move and, under `verify`, at every recorded point | [ENGINE.md §8](docs/ENGINE.md#8-verification) |
+| §6 | One fuzzer | A compile-and-run lane and a record-and-replay lane | [TESTING.md](docs/TESTING.md) |
+| §6 | `make verify` = fmt, clippy, tests, replay fidelity, 60 s fuzz | Eight named lanes | [TESTING.md](docs/TESTING.md#lanes) |
+| §7 | `unsafe` only in `chronos-ptrace` | In `chronos-ptrace`, and in test support and the benchmark harness | [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+
+The original text follows unchanged.
+
+---
+
 Chronos is a source-level reverse-execution debugger for AArch64 Linux, written
 in Rust. This document is the design specification the implementation follows.
 

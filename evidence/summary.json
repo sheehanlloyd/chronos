@@ -1,0 +1,263 @@
+{
+  "derived_from": "the raw result files in this directory; regenerate rather than edit",
+  "environment": {
+    "machine": "QEMU virt guest, CPU model max, software emulation (TCG, no KVM), 4 cores, on an x86_64 host",
+    "real_arm64_hardware": "NOT RUN",
+    "guest_kernel": "6.8.0-155-generic aarch64",
+    "glibc": "2.39",
+    "gcc": "13.3.0",
+    "rustc": "1.97.0"
+  },
+  "strict_lane": {
+    "test": "crates/chronos-record/tests/replay_fidelity.rs",
+    "mode": "strict, stride 1, boundaries included, one attempt per point",
+    "fixtures": 9,
+    "fixtures_passed": 9,
+    "totals": {
+      "total_steps": 10045,
+      "checkpoints": 162,
+      "points_checked": 10054,
+      "start": 9,
+      "checkpoint": 153,
+      "before_checkpoint": 153,
+      "after_checkpoint": 162,
+      "interior": 9568,
+      "final": 9,
+      "mismatching_fields": 0,
+      "acquisition_errors": 0,
+      "retries": 0
+    },
+    "fault_tests": {
+      "corrupted_replay_fails_strict": {
+        "deliberate_fault": "low bit of x27 flipped in the replay process after replay step 503",
+        "strict_runs": 1,
+        "strict_runs_that_failed_as_required": 1,
+        "diagnostic_runs": []
+      },
+      "persistently_wrong_observation_fails_strict": {
+        "deliberate_fault": "x5 misread at step 503 on every state read",
+        "strict_runs": 1,
+        "strict_runs_that_failed_as_required": 1,
+        "diagnostic_runs": [
+          "DIAGNOSTIC (up to 3 attempts; not a strict-lane result): 0 point(s) matched after 2 retries, 1 point(s) never matched"
+        ]
+      },
+      "unavailable_state_fails_strict_as_an_acquisition_error": {
+        "deliberate_fault": "every state read at step 503 fails",
+        "strict_runs": 1,
+        "strict_runs_that_failed_as_required": 1,
+        "diagnostic_runs": []
+      },
+      "intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it": {
+        "deliberate_fault": "x5 misread at step 503 on the first state read only",
+        "strict_runs": 3,
+        "strict_runs_that_failed_as_required": 3,
+        "diagnostic_runs": [
+          "DIAGNOSTIC (up to 3 attempts; not a strict-lane result): 1 point(s) matched after 1 retries, 0 point(s) never matched"
+        ]
+      }
+    }
+  },
+  "observation_lane": {
+    "test": "tests/tests/obs_state_engine.rs",
+    "recording_steps": 4157,
+    "arrivals_observed": 62,
+    "field_comparisons": 836,
+    "comparisons_by_field": {
+      "flag:c": 10,
+      "flag:n": 10,
+      "flag:v": 10,
+      "flag:z": 10,
+      "reg:x10": 10,
+      "reg:x11": 2,
+      "reg:x9": 10,
+      "var:i": 96,
+      "var:node->acc": 112,
+      "var:node->delta": 112,
+      "var:node->id": 112,
+      "var:obs_global": 114,
+      "var:obs_local": 114,
+      "var:obs_marker": 114
+    },
+    "arrivals_by_boundary": {
+      "after_checkpoint": 1,
+      "before_checkpoint": 1,
+      "checkpoint": 2,
+      "final": 1,
+      "interior": 57
+    },
+    "disagreements": 0,
+    "engine_fault_mutations": {
+      "tried": 14,
+      "caught_by_table_comparison": 7,
+      "caught_by_engine_publish_check": 7,
+      "not_caught": 0
+    }
+  },
+  "replay_lane_curated": {
+    "cases": 12,
+    "passed": 12,
+    "failed": 0,
+    "not_wired": 0,
+    "total_steps": 57807,
+    "marks_checked": 41,
+    "verified_points": 57819,
+    "points_by_boundary": {
+      "start": 12,
+      "checkpoint": 3607,
+      "before_checkpoint": 3607,
+      "after_checkpoint": 3619,
+      "interior": 46962,
+      "final": 12
+    },
+    "mismatches_in_passing_cases": 0,
+    "acquisition_errors_in_passing_cases": 0,
+    "retries": 0,
+    "seeds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "wall_seconds": 1409
+  },
+  "replay_lane_stress": {
+    "files": [
+      "stress-1000.json",
+      "stress-1100.json",
+      "stress-1200.json",
+      "stress-1300.json"
+    ],
+    "cases": 81,
+    "passed": 81,
+    "failed": 0,
+    "failed_seeds": [],
+    "total_steps": 396086,
+    "marks_checked": 331,
+    "verified_points": 396167,
+    "points_by_boundary": {
+      "start": 81,
+      "checkpoint": 24299,
+      "before_checkpoint": 24306,
+      "after_checkpoint": 24376,
+      "interior": 323024,
+      "final": 81
+    },
+    "mismatches_in_passing_cases": 0,
+    "acquisition_errors_in_passing_cases": 0,
+    "retries": 0,
+    "seeds": [
+      1000,
+      1001,
+      1002,
+      1003,
+      1004,
+      1005,
+      1006,
+      1007,
+      1008,
+      1009,
+      1010,
+      1011,
+      1012,
+      1013,
+      1014,
+      1015,
+      1016,
+      1017,
+      1018,
+      1019,
+      1020,
+      1021,
+      1022,
+      1023,
+      1024,
+      1025,
+      1026,
+      1100,
+      1101,
+      1102,
+      1103,
+      1104,
+      1105,
+      1106,
+      1107,
+      1108,
+      1109,
+      1110,
+      1111,
+      1112,
+      1113,
+      1114,
+      1115,
+      1116,
+      1117,
+      1118,
+      1119,
+      1120,
+      1121,
+      1200,
+      1201,
+      1202,
+      1203,
+      1204,
+      1205,
+      1206,
+      1207,
+      1208,
+      1209,
+      1210,
+      1211,
+      1212,
+      1213,
+      1214,
+      1215,
+      1216,
+      1217,
+      1218,
+      1219,
+      1220,
+      1221,
+      1222,
+      1223,
+      1300,
+      1301,
+      1302,
+      1303,
+      1304,
+      1305,
+      1306,
+      1307
+    ]
+  },
+  "benchmarks": {
+    "bench_short-clean": {
+      "status": "complete",
+      "measured_on": "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
+      "cleanup_clean": true
+    },
+    "bench_short-stress": {
+      "status": "complete",
+      "measured_on": "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
+      "cleanup_clean": true
+    },
+    "bench_long-clean": {
+      "status": "complete",
+      "measured_on": "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
+      "cleanup_clean": true
+    },
+    "bench_long-stress": {
+      "status": "complete",
+      "measured_on": "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
+      "cleanup_clean": true
+    }
+  }
+}

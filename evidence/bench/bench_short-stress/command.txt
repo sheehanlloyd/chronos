@@ -1,0 +1,5 @@
+cargo run --release -p chronos-bench -- --fixture short --mode stress --concurrency 4 --iterations 5 --out-dir evidence/bench/bench_short-stress --environment "<machine>"
+
+# The stored numbers are from Ubuntu 24.04 ARM64 (kernel 6.8.0-155-generic) in a QEMU guest: software-emulated CPU, 4 cores, 6 GB, on an x86_64 host, with nothing else running in the guest.
+# Stress mode starts three more chronos-bench processes that record the same fixture in a loop until the measurement ends.
+# summary.json records uncommitted changes in the working tree; they were the result files of the earlier benchmark runs under evidence/bench/.

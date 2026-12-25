@@ -2,16 +2,14 @@
 //! Chronos AArch64 reverse-execution debugger.
 //!
 //! This is the binary boundary, so `anyhow` is used for error context here while
-//! the libraries below use typed errors. Subcommands grow with the milestones;
-//! `run` and `registers` exercise the M1 process-control core.
+//! the libraries below use typed errors. `replay` and `ui` work on a recording;
+//! `debug`, `run` and `registers` drive a live process forward only.
 
-mod format;
-mod repl;
-mod replay;
-mod trace;
-mod ui;
+use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use chronos_cli::session::StopAt;
+use chronos_cli::{diag, format, repl, replay, session, trace, ui};
 use chronos_ptrace::{Tracee, WaitOutcome};
 use clap::{Parser, Subcommand};
 
@@ -19,6 +17,11 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(name = "chronos", version, about, long_about = None)]
 struct Cli {
+    /// Print informational events to stderr (same as CHRONOS_LOG=chronos=info).
+    /// Without it only warnings and errors are logged.
+    #[arg(short, long, global = true)]
+    verbose: bool,
+
     /// Enable debug-level structured tracing to stderr (same as CHRONOS_LOG=debug).
     #[arg(long, global = true)]
     trace: bool,
@@ -58,6 +61,13 @@ enum Command {
         /// last line of `main`.
         #[arg(long)]
         stop: Option<String>,
+        /// Record until the program exits instead of stopping at a line. The
+        /// recording then ends at a point with no process to inspect.
+        #[arg(long, conflicts_with = "stop")]
+        to_exit: bool,
+        /// Extra directory source files are named relative to (repeatable).
+        #[arg(long = "source-root", value_name = "DIR")]
+        source_roots: Vec<std::path::PathBuf>,
     },
     /// Serve the web UI with a live recorded timeline (loopback only).
     Ui {
@@ -70,39 +80,79 @@ enum Command {
         /// last line of `main`.
         #[arg(long)]
         stop: Option<String>,
+        /// Record until the program exits instead of stopping at a line. The
+        /// recording then ends at a point with no process to inspect.
+        #[arg(long, conflicts_with = "stop")]
+        to_exit: bool,
+        /// Extra directory the UI may show source files from (repeatable). By
+        /// default only sources under the target's directory or the current
+        /// directory are shown.
+        #[arg(long = "source-root", value_name = "DIR")]
+        source_roots: Vec<std::path::PathBuf>,
     },
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
-    trace::init(cli.trace);
+    trace::init(trace::Verbosity::from_flags(cli.verbose, cli.trace));
 
-    match cli.command {
-        Command::Run { target, args } => run(&target, &args),
-        Command::Registers { target } => registers(&target),
-        Command::Debug { target, args } => repl::run(&target, &args),
-        Command::Replay { target, stop } => {
-            let (file, line) = resolve_stop(&target, stop.as_deref())?;
-            replay::run(&target, &file, line)
-        }
-        Command::Ui { target, port, stop } => {
-            let (file, line) = resolve_stop(&target, stop.as_deref())?;
-            ui::run(&target, port, &file, line)
+    match dispatch(cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            if let Some(hint) = diag::hint_for(&e) {
+                eprintln!("{hint}");
+            }
+            ExitCode::FAILURE
         }
     }
 }
 
-/// Resolve a `--stop file:line` argument, or auto-detect the last line of `main`.
-fn resolve_stop(target: &str, stop: Option<&str>) -> Result<(String, u64)> {
+fn dispatch(command: Command) -> Result<()> {
+    match command {
+        Command::Run { target, args } => run(&target, &args),
+        Command::Registers { target } => registers(&target),
+        Command::Debug { target, args } => repl::run(&target, &args),
+        Command::Replay {
+            target,
+            stop,
+            to_exit,
+            source_roots,
+        } => {
+            let stop = resolve_stop(&target, stop.as_deref(), to_exit)?;
+            replay::run(&target, stop, &source_roots)
+        }
+        Command::Ui {
+            target,
+            port,
+            stop,
+            to_exit,
+            source_roots,
+        } => {
+            let stop = resolve_stop(&target, stop.as_deref(), to_exit)?;
+            ui::run(&target, port, stop, &source_roots)
+        }
+    }
+}
+
+/// Where to stop recording: `--to-exit`, a `--stop file:line` argument, or by
+/// default the last line of `main`.
+fn resolve_stop(target: &str, stop: Option<&str>, to_exit: bool) -> Result<StopAt> {
+    if !std::path::Path::new(target).is_file() {
+        bail!("{target}: no such program");
+    }
+    if to_exit {
+        return Ok(StopAt::Exit);
+    }
     match stop {
         Some(s) => {
             let (file, line) = s.rsplit_once(':').context("--stop must be file.c:line")?;
-            Ok((
-                file.to_string(),
-                line.parse().context("parsing --stop line")?,
-            ))
+            Ok(StopAt::Line {
+                file: file.to_string(),
+                line: line.parse().context("parsing --stop line")?,
+            })
         }
-        None => ui::default_stop(target),
+        None => session::default_stop(target),
     }
 }
 

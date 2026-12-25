@@ -1,0 +1,22 @@
+[package]
+name = "chronos-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Benchmark harness for Chronos: measurement plumbing and report formats"
+build = "build.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chronos-tests = { path = "../tests" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[bin]]
+name = "chronos-bench"
+path = "src/main.rs"

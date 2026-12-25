@@ -8,6 +8,11 @@ description = "Test harness library and integration tests for Chronos"
 [dependencies]
 libc = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(all(target_arch = "aarch64", target_os = "linux"))'.dependencies]
+chronos-record = { path = "../crates/chronos-record" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

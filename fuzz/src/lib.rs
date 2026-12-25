@@ -1,18 +1,25 @@
-//! Seeded fuzzing harness for Chronos (SPEC §6, "Fuzzing harness").
+//! Seeded C-program generators for Chronos, in two separate lanes.
 //!
-//! Generates small, deterministic-from-seed C programs that exercise the
-//! nondeterminism sources Chronos must record and replay: varied
-//! write/read/getrandom syscall patterns, file reads at varied offsets,
-//! `clock_gettime` calls, direct `mrs xN, cntvct_el0` counter reads,
-//! malloc/free patterns, and deep recursion. Each program is compiled
-//! with the same flags as `examples/Makefile` and handed to an [`Oracle`].
+//! **Compile/run smoke lane** (this file). Generates small programs that
+//! touch many nondeterminism sources (write/read/getrandom patterns, file
+//! reads at varied offsets, `clock_gettime`, direct `mrs xN, cntvct_el0`
+//! reads, malloc/free patterns, deep recursion), compiles them with the
+//! flags `examples/Makefile` uses and runs them. It checks that the
+//! generator emits well-formed programs that exit cleanly. It never
+//! records or replays anything, and several of the things it emits are
+//! outside what the recorder accepts, so it says nothing about replay.
 //!
-//! The oracle is pluggable: today the default [`StandaloneRunOracle`]
-//! simply runs the binary and requires a clean exit. Once record/replay
-//! exists, a `ReplayFidelityOracle` implementing the same trait plugs in
-//! without restructuring the driver.
+//! **Replay lane** ([`replay_gen`] and [`replay`]). Generates only
+//! controlled, bounded programs the recorder is meant to support, each
+//! with its expected outcome computed by the generator, and judges them
+//! stage by stage: compile, standalone run, record, observe at marked
+//! lines, strict verification. The engine stages go through the seam in
+//! [`chronos_tests::engine`].
 
 #![warn(missing_docs)]
+
+pub mod replay;
+pub mod replay_gen;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -20,6 +27,16 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chronos_tests::Watchdog;
+
+/// The engine the replay lane records with: whatever is attached in
+/// [`chronos_tests::engine::attached_engine`]. Until a real engine is
+/// attached there, every recording is refused with a "not wired" error.
+pub fn attached_engine() -> Box<dyn chronos_tests::engine::Engine> {
+    chronos_tests::engine::attached_engine()
+}
+
+/// Version of the Rust compiler this crate was built with.
+pub const RUSTC_VERSION: &str = env!("CHRONOS_RUSTC_VERSION");
 
 /// Errors from the fuzz driver itself (not from generated programs).
 #[derive(Debug, thiserror::Error)]
@@ -91,11 +108,12 @@ struct Snippet {
     body: String,
 }
 
-/// Generate a complete C translation unit from `seed`.
+/// Generate a complete C translation unit from `seed` for the smoke lane.
 ///
 /// The program is self-contained (creates any files it reads), always
-/// terminates, and prints a checksum so its work is observable output —
-/// exactly what a replay-fidelity comparison needs.
+/// terminates, and prints a checksum. The checksum depends on clocks and
+/// random bytes, so it is not a predictable value; the replay lane uses
+/// [`replay_gen::generate_replay_program`] instead.
 pub fn generate_program(seed: u64) -> String {
     let mut rng = SplitMix64::new(seed);
     let n_actions = rng.range(3, 8);
@@ -216,8 +234,7 @@ fn gen_getrandom(rng: &mut SplitMix64, idx: u64) -> Snippet {
     }
 }
 
-/// clock_gettime calls (vDSO path on aarch64 — the BRK-patched entry
-/// points once M6 lands).
+/// clock_gettime calls (the vDSO path on aarch64).
 fn gen_clock_gettime(rng: &mut SplitMix64, idx: u64) -> Snippet {
     let reps = rng.range(1, 6);
     let clock = if rng.chance(1, 2) {
@@ -240,8 +257,8 @@ fn gen_clock_gettime(rng: &mut SplitMix64, idx: u64) -> Snippet {
     }
 }
 
-/// Direct generic-timer reads via `mrs xN, cntvct_el0` — untrappable from
-/// userspace, handled by Chronos's static MRS scan (SPEC §6.4). Guarded
+/// Direct generic-timer reads via `mrs xN, cntvct_el0`, which cannot be
+/// trapped from userspace. Guarded
 /// with `#ifdef __aarch64__` inside the generated C so the generator
 /// itself stays portable.
 fn gen_cntvct(rng: &mut SplitMix64, idx: u64) -> Snippet {
@@ -338,42 +355,42 @@ pub struct FuzzCase {
     pub dir: PathBuf,
 }
 
-/// Judges a compiled case. Implementations must be self-contained: run
-/// what they need and return `Err(reason)` on any divergence or failure.
-///
-/// Today's default is [`StandaloneRunOracle`]; the record/replay
-/// milestone adds a `ReplayFidelityOracle` implementing this same trait.
+/// Judges a compiled smoke-lane case. Implementations must be
+/// self-contained: run what they need and return `Err(reason)` on any
+/// failure.
 pub trait Oracle {
-    /// Short name for reports (e.g. "standalone-run").
+    /// Short name for reports (e.g. "compile-run-smoke").
     fn name(&self) -> &str;
     /// Judge one case. `Err` carries a human-readable failure reason.
     fn check(&self, case: &FuzzCase) -> Result<(), String>;
 }
 
-/// Baseline oracle: the program must run to completion within a timeout
-/// and exit 0. Verifies generated programs are well-formed before the
-/// replay-fidelity oracle exists to make stronger claims.
+/// The smoke-lane oracle: the program must run to completion within a
+/// timeout and exit 0. That is all it checks. It does not record, replay
+/// or compare any program state.
 #[derive(Debug)]
-pub struct StandaloneRunOracle {
+pub struct CompileRunSmokeOracle {
     watchdog: Watchdog,
+    toolchain: Toolchain,
 }
 
-impl StandaloneRunOracle {
+impl CompileRunSmokeOracle {
     /// An oracle with the given per-run timeout.
-    pub fn new(timeout: Duration) -> Self {
+    pub fn new(timeout: Duration, toolchain: Toolchain) -> Self {
         Self {
             watchdog: Watchdog::new(timeout),
+            toolchain,
         }
     }
 }
 
-impl Oracle for StandaloneRunOracle {
+impl Oracle for CompileRunSmokeOracle {
     fn name(&self) -> &str {
-        "standalone-run"
+        "compile-run-smoke"
     }
 
     fn check(&self, case: &FuzzCase) -> Result<(), String> {
-        let mut cmd = Command::new(&case.binary);
+        let mut cmd = self.toolchain.run_command(&case.binary);
         cmd.current_dir(&case.dir);
         let out = self
             .watchdog
@@ -390,12 +407,17 @@ impl Oracle for StandaloneRunOracle {
     }
 }
 
-fn tail(s: &str, max: usize) -> String {
+/// The last `max` bytes of `s` (cut at a character boundary), marked
+/// with a leading ellipsis when something was dropped.
+pub(crate) fn tail(s: &str, max: usize) -> String {
     if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("...{}", &s[s.len() - max..])
+        return s.to_string();
     }
+    let mut start = s.len() - max;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("...{}", &s[start..])
 }
 
 // ---------------------------------------------------------------------------
@@ -416,12 +438,14 @@ pub struct FuzzConfig {
     pub work_dir: PathBuf,
     /// Print a line per case.
     pub verbose: bool,
+    /// Compiler and how to run its output.
+    pub toolchain: Toolchain,
 }
 
 /// One failed case, with everything needed to reproduce it.
 #[derive(Debug)]
 pub struct Failure {
-    /// Per-case seed; rerun with `chronos-fuzz --repro <seed>`.
+    /// Per-case seed; rerun with `chronos-fuzz --lane smoke --repro <seed>`.
     pub case_seed: u64,
     /// Oracle or compile failure description.
     pub reason: String,
@@ -451,13 +475,101 @@ impl Summary {
     }
 }
 
-/// Compiler flags matching examples/Makefile exactly, so fuzz programs
-/// are built the same way as the committed examples.
-/// `-mbranch-protection=none` is AArch64-specific and only emitted there.
-pub fn compile_flags() -> Vec<&'static str> {
-    let mut flags = vec!["-g", "-O0", "-fno-omit-frame-pointer", "-Wall"];
-    if cfg!(target_arch = "aarch64") {
-        flags.insert(3, "-mbranch-protection=none");
+/// The flags `examples/Makefile` builds with, minus the one that only
+/// exists on AArch64.
+const BASE_CFLAGS: [&str; 4] = ["-g", "-O0", "-fno-omit-frame-pointer", "-Wall"];
+
+/// The C compiler used for generated programs, and how to run what it
+/// builds.
+///
+/// By default this is the host `gcc`, running binaries directly. A cross
+/// compiler can be named to check that generated programs build for
+/// AArch64 on another host; its output can only be run through a
+/// `runner` (an emulator command the binary path is appended to).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toolchain {
+    /// Compiler command.
+    pub cc: String,
+    /// Command prefix for running compiled binaries; empty runs them
+    /// directly.
+    pub runner: Vec<String>,
+}
+
+impl Default for Toolchain {
+    fn default() -> Self {
+        Self {
+            cc: "gcc".to_string(),
+            runner: Vec::new(),
+        }
+    }
+}
+
+impl Toolchain {
+    /// A toolchain using compiler `cc` and no runner.
+    pub fn new(cc: impl Into<String>) -> Self {
+        Self {
+            cc: cc.into(),
+            runner: Vec::new(),
+        }
+    }
+
+    fn query(&self, arg: &str) -> Option<String> {
+        let out = Command::new(&self.cc).arg(arg).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// The compiler's target triple (`gcc -dumpmachine`), or `unknown`.
+    pub fn machine(&self) -> String {
+        self.query("-dumpmachine")
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "unknown".to_string())
+    }
+
+    /// First line of the compiler's `--version` output, or `unknown`.
+    pub fn version(&self) -> String {
+        self.query("--version")
+            .and_then(|v| v.lines().next().map(str::to_string))
+            .unwrap_or_else(|| "unknown".to_string())
+    }
+
+    /// True when the compiler targets AArch64.
+    pub fn targets_aarch64(&self) -> bool {
+        self.machine().starts_with("aarch64")
+    }
+
+    /// Compiler flags matching `examples/Makefile`. `-mbranch-protection=none`
+    /// is AArch64-specific and only added when the compiler targets it.
+    pub fn flags(&self) -> Vec<String> {
+        flags_for(self.targets_aarch64())
+    }
+
+    /// True when binaries from this compiler can be executed here:
+    /// either a runner is set or the compiler targets the host's own
+    /// architecture.
+    pub fn can_run(&self) -> bool {
+        !self.runner.is_empty() || self.machine().starts_with(std::env::consts::ARCH)
+    }
+
+    /// The command that runs `binary` (through the runner, if any).
+    pub fn run_command(&self, binary: &Path) -> Command {
+        match self.runner.split_first() {
+            Some((program, rest)) => {
+                let mut cmd = Command::new(program);
+                cmd.args(rest).arg(binary);
+                cmd
+            }
+            None => Command::new(binary),
+        }
+    }
+}
+
+/// The compile flags for an AArch64 or non-AArch64 target.
+pub fn flags_for(aarch64: bool) -> Vec<String> {
+    let mut flags: Vec<String> = BASE_CFLAGS.iter().map(|f| (*f).to_string()).collect();
+    if aarch64 {
+        flags.insert(3, "-mbranch-protection=none".to_string());
     }
     flags
 }
@@ -504,7 +616,7 @@ pub fn run_session(config: &FuzzConfig, oracle: &dyn Oracle) -> Result<Summary, 
                 eprintln!(
                     "[chronos-fuzz] case {case_seed:#018x} FAIL: {reason}\n\
                      [chronos-fuzz]   artifacts: {}\n\
-                     [chronos-fuzz]   repro: cargo run -p chronos-fuzz -- --repro {case_seed}",
+                     [chronos-fuzz]   repro: cargo run -p chronos-fuzz -- --lane smoke --repro {case_seed}",
                     kept_dir.display()
                 );
                 summary.failures.push(Failure {
@@ -568,8 +680,8 @@ fn run_one_case(
     }
 
     // Compile with a generous watchdog — a hung compiler is a failure too.
-    let mut gcc = Command::new("gcc");
-    gcc.args(compile_flags())
+    let mut gcc = Command::new(&config.toolchain.cc);
+    gcc.args(config.toolchain.flags())
         .arg("-o")
         .arg(&binary)
         .arg(&source);
@@ -619,6 +731,41 @@ mod tests {
         let src = generate_program(7);
         assert!(src.contains("int main(void)"));
         assert!(src.contains("sum=%lu"));
+    }
+
+    #[test]
+    fn flags_match_the_examples_makefile() {
+        assert_eq!(
+            flags_for(true).join(" "),
+            "-g -O0 -fno-omit-frame-pointer -mbranch-protection=none -Wall"
+        );
+        assert_eq!(
+            flags_for(false).join(" "),
+            "-g -O0 -fno-omit-frame-pointer -Wall"
+        );
+    }
+
+    #[test]
+    fn runner_prefixes_the_binary() {
+        let mut tc = Toolchain::new("gcc");
+        let direct = tc.run_command(Path::new("/tmp/x"));
+        assert_eq!(direct.get_program(), "/tmp/x");
+        tc.runner = vec!["emu".to_string(), "-L".to_string(), "/sysroot".to_string()];
+        let wrapped = tc.run_command(Path::new("/tmp/x"));
+        assert_eq!(wrapped.get_program(), "emu");
+        let args: Vec<_> = wrapped
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args, ["-L", "/sysroot", "/tmp/x"]);
+        assert!(tc.can_run());
+    }
+
+    #[test]
+    fn tail_keeps_the_end_and_respects_char_boundaries() {
+        assert_eq!(tail("short", 10), "short");
+        assert_eq!(tail("0123456789", 4), "...6789");
+        assert_eq!(tail("aé", 1), "...");
     }
 
     #[test]

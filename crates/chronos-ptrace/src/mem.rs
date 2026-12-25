@@ -49,8 +49,12 @@ pub fn read_mem(pid: Pid, addr: VirtAddr, len: usize) -> Result<Vec<u8>> {
 /// requested range and copies out the requested slice.
 fn read_mem_peek(pid: Pid, addr: VirtAddr, len: usize) -> Result<Vec<u8>> {
     let start = addr.raw();
-    let end = start
+    // A range that runs past the top of the address space, or whose last word
+    // would, cannot be read.
+    let aligned_end = start
         .checked_add(len as u64)
+        .and_then(|end| end.checked_add(7))
+        .map(|end| end & !7)
         .ok_or(PtraceError::ShortMemTransfer {
             pid,
             addr,
@@ -58,7 +62,6 @@ fn read_mem_peek(pid: Pid, addr: VirtAddr, len: usize) -> Result<Vec<u8>> {
             want: len,
         })?;
     let aligned_start = start & !7;
-    let aligned_end = (end + 7) & !7;
     let mut bytes = Vec::with_capacity((aligned_end - aligned_start) as usize);
     let mut a = aligned_start;
     while a < aligned_end {
@@ -150,4 +153,20 @@ fn word_half(pid: Pid, addr: VirtAddr) -> Result<WordHalf> {
         addr: Some(addr),
         source: io::Error::from_raw_os_error(libc::EINVAL),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_past_the_top_of_the_address_space_is_an_error() {
+        // Rejected before any ptrace request, so no process is needed.
+        for (addr, len) in [(u64::MAX - 6, 8usize), (u64::MAX, 1), (u64::MAX - 3, 8)] {
+            assert!(matches!(
+                read_mem_peek(Pid(1), VirtAddr(addr), len),
+                Err(PtraceError::ShortMemTransfer { got: 0, .. })
+            ));
+        }
+    }
 }

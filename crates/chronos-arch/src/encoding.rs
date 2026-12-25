@@ -12,6 +12,11 @@ pub const BRK_WORD: u32 = 0xD420_0000;
 /// checkpoint). Stored little-endian as `01 00 00 D4`.
 pub const SVC_WORD: u32 = 0xD400_0001;
 
+/// Whether `word` is an `svc` instruction (any immediate).
+pub const fn is_svc(word: u32) -> bool {
+    (word & 0xFFE0_001F) == 0xD400_0001
+}
+
 /// Whether `word` is a branch-with-link (a function call): `BL <imm>` or
 /// `BLR <reg>`. Used by source-level `next` to step over calls by breakpointing the
 /// return address. `BL` is the top-6-bit pattern `100101`; `BLR` is a fixed
@@ -88,6 +93,15 @@ mod tests {
         assert_eq!(SVC_WORD, 0xD400_0001);
         assert_eq!(BRK_WORD.to_le_bytes(), [0x00, 0x00, 0x20, 0xD4]);
         assert_eq!(SVC_WORD.to_le_bytes(), [0x01, 0x00, 0x00, 0xD4]);
+    }
+
+    #[test]
+    fn svc_decoding() {
+        assert!(is_svc(0xD400_0001)); // svc #0
+        assert!(is_svc(0xD400_0021)); // svc #1
+        assert!(!is_svc(0xD420_0000)); // brk #0
+        assert!(!is_svc(0xD400_0002)); // hvc #0
+        assert!(!is_svc(0xD503_201F)); // nop
     }
 
     #[test]

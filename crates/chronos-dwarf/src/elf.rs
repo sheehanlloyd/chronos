@@ -1,7 +1,7 @@
 //! ELF object loading.
 //!
 //! The binary is read into an owned buffer (not `mmap`ed): `memmap2::Mmap::map`
-//! is `unsafe`, and Chronos confines all `unsafe` to `chronos-ptrace` (SPEC §7).
+//! is `unsafe`, and Chronos confines all `unsafe` to `chronos-ptrace`.
 //! For debuggee binaries of this size the difference is immaterial, and keeping
 //! the invariant intact is worth more; see `docs/DESIGN_NOTES.md`.
 

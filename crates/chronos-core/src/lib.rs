@@ -1,6 +1,5 @@
 //! The Chronos debugger core: the inferior process model, software breakpoints,
-//! stepping, stop classification, and (in later milestones) unwinding and
-//! expression evaluation.
+//! stepping, stop classification, unwinding and expression evaluation.
 //!
 //! # Responsibilities
 //! - Own a launched target and its address translator ([`Inferior`]).
@@ -21,11 +20,13 @@ pub mod dwarfexpr;
 pub mod error;
 pub mod expr;
 pub mod inferior;
+pub mod step;
 pub mod stop;
 pub mod unwind;
 pub mod vars;
 
 pub use breakpoint::{Breakpoint, BreakpointId, SourceLocation};
 pub use error::{CoreError, Result};
-pub use inferior::{Inferior, StackFrame};
+pub use inferior::{classify_stop, step_tracee, Inferior, StackFrame};
+pub use step::{is_svc_step_stop, take_pending_step_trap, PendingTrap, Stepped};
 pub use stop::{classify_sigtrap, StopReason, TrapKind};
