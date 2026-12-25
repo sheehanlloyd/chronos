@@ -279,6 +279,11 @@ impl DebugBackend for RecorderBackend {
                 );
                 Phase::Ready(Box::new(session))
             }
+            Err(RecordError::Cancelled) => {
+                // Only a shutdown interrupts a recording.
+                eprintln!("chronos ui: recording {} was stopped", self.program);
+                Phase::Failed("recording was stopped before it finished".to_owned())
+            }
             Err(e) => {
                 let message = diag::with_hint(&e);
                 eprintln!("chronos ui: recording {} failed: {message}", self.program);
