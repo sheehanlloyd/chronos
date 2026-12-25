@@ -128,22 +128,28 @@ impl Tracee {
             }
         }
 
-        let pid = Pid(pid);
-        // Wait for the initial stop (the exec SIGTRAP, before options are set).
-        let initial = wait::wait(pid, 0)?;
-        match initial.map(|r| r.outcome) {
-            Some(WaitOutcome::Stopped { .. }) | Some(WaitOutcome::PtraceEvent { .. }) => {}
-            other => {
-                tracing::error!(target: "chronos::launch", ?other, "unexpected initial stop");
-            }
-        }
-        raw::set_options(pid, DEFAULT_OPTIONS)?;
-        tracing::info!(target: "chronos::launch", pid = pid.as_raw(), program, "target launched and stopped at entry");
-        Ok(Tracee {
-            pid,
+        // From here the handle owns the child, so every early return kills and
+        // reaps it.
+        let mut tracee = Tracee {
+            pid: Pid(pid),
             reap_on_drop: true,
             exited: false,
-        })
+        };
+        // Wait for the initial stop (the exec SIGTRAP, before options are set).
+        match tracee.wait(0)?.map(|r| r.outcome) {
+            Some(WaitOutcome::Stopped { .. }) | Some(WaitOutcome::PtraceEvent { .. }) => {}
+            other => {
+                return Err(PtraceError::Launch {
+                    program: program.to_string(),
+                    source: std::io::Error::other(format!(
+                        "target did not stop at exec: {other:?}"
+                    )),
+                })
+            }
+        }
+        raw::set_options(tracee.pid, DEFAULT_OPTIONS)?;
+        tracing::info!(target: "chronos::launch", pid = tracee.pid.as_raw(), program, "target launched and stopped at entry");
+        Ok(tracee)
     }
 
     /// Fetch the general-purpose register file (`NT_PRSTATUS`). Rejects a short
@@ -309,17 +315,13 @@ impl Tracee {
         Ok(r)
     }
 
-    /// Kill the tracee with `SIGKILL` and reap it. Idempotent-ish: safe to call on
-    /// an already-exited tracee (the reap is best-effort).
+    /// Kill the tracee with `SIGKILL` and reap it. Safe to call on an
+    /// already-exited tracee, where it does nothing.
     pub fn kill(&mut self) -> Result<()> {
         if self.exited {
             return Ok(());
         }
-        // SAFETY: kill is a plain syscall on a pid we own.
-        unsafe { libc::kill(self.pid.as_raw(), libc::SIGKILL) };
-        let mut status = 0;
-        // SAFETY: reaping our own child; status is a live owned int.
-        unsafe { libc::waitpid(self.pid.as_raw(), &mut status, 0) };
+        kill_and_reap(self.pid);
         self.exited = true;
         Ok(())
     }
@@ -328,13 +330,38 @@ impl Tracee {
 impl Drop for Tracee {
     fn drop(&mut self) {
         if self.reap_on_drop && !self.exited {
-            // SAFETY: best-effort teardown of a process we own; failures are ignored
-            // because a destructor cannot propagate them.
-            unsafe {
-                libc::kill(self.pid.as_raw(), libc::SIGKILL);
-                let mut status = 0;
-                libc::waitpid(self.pid.as_raw(), &mut status, 0);
+            kill_and_reap(self.pid);
+        }
+    }
+}
+
+/// Kill a process this debugger traces (or parents) with `SIGKILL` and wait until
+/// it is actually gone.
+///
+/// The wait loops because a traced process can report one more stop before the
+/// kill takes effect; only an exit/termination status (or the kernel saying there
+/// is nothing left to wait for) ends it. `__WALL` makes the wait match clone
+/// children regardless of their exit signal. Failures are ignored: this is
+/// teardown, and the only outcome that matters is that the pid no longer exists.
+pub fn kill_and_reap(pid: Pid) {
+    // SAFETY: kill is a plain syscall on a pid this debugger owns.
+    unsafe { libc::kill(pid.as_raw(), libc::SIGKILL) };
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: waitpid writes the status through the pointer; `status` is a live
+        // owned int.
+        let ret = unsafe { libc::waitpid(pid.as_raw(), &mut status, libc::__WALL) };
+        if ret == -1 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
             }
+            break;
+        }
+        if matches!(
+            wait::decode(status),
+            WaitOutcome::Exited { .. } | WaitOutcome::Signaled { .. }
+        ) {
+            break;
         }
     }
 }
