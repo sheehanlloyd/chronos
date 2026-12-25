@@ -127,6 +127,16 @@ struct Args {
     #[arg(long)]
     runner: Option<String>,
 
+    /// Replay lane: steps between checkpoints for every recording.
+    /// Default: chosen per program from its estimated length (16 to 256).
+    #[arg(long)]
+    checkpoint_interval: Option<u64>,
+
+    /// Replay lane: also write the run's result as JSON to this file
+    /// (counts, per-seed steps and verified points by boundary class).
+    #[arg(long)]
+    summary_json: Option<PathBuf>,
+
     /// Replay lane: stop after compiling.
     #[arg(long)]
     compile_only: bool,
@@ -348,6 +358,7 @@ fn run_replay(
             Vec::new()
         },
         verbose: args.verbose,
+        checkpoint_interval: args.checkpoint_interval,
     };
     std::fs::create_dir_all(&config.work_dir)
         .with_context(|| format!("creating {}", config.work_dir.display()))?;
@@ -365,6 +376,15 @@ fn run_replay(
         budget.is_none_or(|b| started.elapsed() < b)
     });
     print!("{}", summary.render());
+    if let Some(path) = &args.summary_json {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        std::fs::write(path, summary.to_json(&config))
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("summary   : {}", path.display());
+    }
     Ok(summary.result().exit_code())
 }
 

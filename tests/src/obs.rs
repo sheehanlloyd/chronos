@@ -80,6 +80,19 @@ pub struct Observation {
     pub nzcv: Option<Nzcv>,
 }
 
+impl Observation {
+    /// The name of every field in this observation, as [`compare`]
+    /// reports them: `var:<expr>`, `reg:<name>`, `flag:<n|z|c|v>`.
+    pub fn field_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.vars.keys().map(|k| format!("var:{k}")).collect();
+        out.extend(self.regs.keys().map(|k| format!("reg:{k}")));
+        if self.nzcv.is_some() {
+            out.extend(['n', 'z', 'c', 'v'].map(|f| format!("flag:{f}")));
+        }
+        out
+    }
+}
+
 /// A field whose observed value is not the expected one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldMismatch {
@@ -387,6 +400,32 @@ impl ObsModelState {
 ///
 /// This is a second, independent statement of what the C program does;
 /// the tests require it to agree with the committed JSON and with the
+/// How to make each condition flag of `obs_state`'s probe come out wrong
+/// for real (see `fixture_check::FlagDamage`).
+///
+/// - N, Z, C: `obs_probe_z` follows `cmp x9, x10` with both 5. Flipping
+///   the low bit of x9 makes it 4 - 5: N set, Z clear, C clear, the
+///   opposite of the table in all three. `cmp` writes no register.
+/// - V: `obs_probe_v` follows `adds x11, x9, x10` with INT64_MAX and 1.
+///   Flipping the low bit of x10 makes it INT64_MAX + 0: no overflow, so
+///   V (and N) come out clear. The sum in x11 is then 0x7fff...f instead
+///   of 0x8000...0, which the fix-up puts right.
+pub fn obs_state_flag_damage(flag: char) -> crate::fixture_check::FlagDamage {
+    use crate::fixture_check::FlagDamage;
+    match flag {
+        'v' => FlagDamage {
+            symbol: "obs_probe_v".to_string(),
+            operand: 10,
+            result_fixups: vec![(11, u64::MAX)],
+        },
+        _ => FlagDamage {
+            symbol: "obs_probe_z".to_string(),
+            operand: 9,
+            result_fixups: Vec::new(),
+        },
+    }
+}
+
 /// trace printed by a real run of the program.
 pub fn obs_state_model() -> Expectations {
     let mut points: Vec<SourcePoint> = OBS_STATE_POINTS

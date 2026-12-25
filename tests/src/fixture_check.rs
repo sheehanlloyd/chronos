@@ -12,16 +12,20 @@
 //! observed field it arms a fault that makes the engine misreport that
 //! field and requires the check to fail and to blame that field.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use serde::Serialize;
+
 use crate::engine::{
-    goto_hit, observe, Engine, EngineError, Fault, Location, RecordRequest, Session, VerifyReport,
+    goto_hit, observe, Boundary, Engine, EngineError, Fault, Location, RecordRequest, Session,
+    StopOutcome, VerifyReport,
 };
 use crate::obs::{compare, scan_points, Expectations, FieldMismatch, Mutation, Observation};
 
 /// How an arrival was reached before it was observed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Route {
     /// Forward from the start of the recording, stopping at breakpoints.
     ForwardFromStart,
@@ -40,8 +44,12 @@ pub struct Disagreement {
     pub step: Option<u64>,
     /// How the arrival was reached.
     pub route: Route,
-    /// The differing fields; empty when the arrival itself is missing.
+    /// The differing fields; empty when the arrival itself is missing or
+    /// the engine would not go there.
     pub mismatches: Vec<FieldMismatch>,
+    /// Set when the engine refused to move to the arrival (for example
+    /// because replay diverged) or could not read state there.
+    pub refused: Option<String>,
 }
 
 /// Where the observed arrivals fall relative to checkpoints.
@@ -70,6 +78,10 @@ pub struct FixtureReport {
     pub disagreements: Vec<Disagreement>,
     /// Arrivals by distance to the nearest checkpoint.
     pub boundaries: BoundaryCoverage,
+    /// Observed arrivals per boundary class of their step.
+    pub arrivals_by_boundary: BTreeMap<Boundary, u32>,
+    /// Field comparisons made, per field name, over both routes.
+    pub comparisons_by_field: BTreeMap<String, u32>,
     /// Result of strict verification.
     pub verify: VerifyReport,
 }
@@ -77,15 +89,22 @@ pub struct FixtureReport {
 impl FixtureReport {
     /// True when nothing disagreed and strict verification was clean.
     pub fn is_clean(&self) -> bool {
-        self.disagreements.is_empty() && self.verify.is_clean()
+        self.disagreements.is_empty()
+            && self.verify.strict_pass()
+            && self.verify.points_checked == self.total_steps + 1
     }
 
-    /// Every field name that was reported as differing.
+    /// Every field name the table comparison reported as differing.
     pub fn blamed_fields(&self) -> BTreeSet<String> {
         self.disagreements
             .iter()
             .flat_map(|d| d.mismatches.iter().map(|m| m.field.clone()))
             .collect()
+    }
+
+    /// Total field comparisons made.
+    pub fn comparisons(&self) -> u32 {
+        self.comparisons_by_field.values().sum()
     }
 }
 
@@ -96,12 +115,57 @@ pub struct CheckOptions {
     pub fault: Option<Fault>,
     /// Steps between checkpoints; `None` keeps the engine default.
     pub checkpoint_interval: Option<u64>,
+    /// Leave out strict verification of the whole recording (the report
+    /// then says zero points were verified). For runs whose subject is
+    /// the observations at particular steps.
+    pub skip_verify: bool,
 }
 
 fn base_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string())
+}
+
+/// The source lines of the named points and the file they are in.
+struct Places {
+    file: String,
+    lines: Vec<(String, u64)>,
+}
+
+impl Places {
+    fn new(table: &Expectations, source: &str) -> Self {
+        Self {
+            file: base_name(&table.source),
+            lines: scan_points(source),
+        }
+    }
+
+    fn line_of(&self, name: &str) -> Result<u64, EngineError> {
+        self.lines
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, l)| *l)
+            .ok_or_else(|| {
+                EngineError::Failed(format!("no POINT marker `{name}` in {}", self.file))
+            })
+    }
+
+    fn point(&self, name: &str) -> Result<Location, EngineError> {
+        Ok(Location::line(&self.file, self.line_of(name)?))
+    }
+}
+
+fn open_session(
+    engine: &dyn Engine,
+    table: &Expectations,
+    binary: &Path,
+    places: &Places,
+    checkpoint_interval: Option<u64>,
+) -> Result<Box<dyn Session>, EngineError> {
+    let mut request = RecordRequest::new(binary).until(places.point(&table.record_until)?);
+    request.checkpoint_interval = checkpoint_interval;
+    engine.record(&request)
 }
 
 /// Record `binary` and compare it with `table`. `source` is the text of
@@ -113,53 +177,57 @@ pub fn check_fixture(
     source: &str,
     options: &CheckOptions,
 ) -> Result<FixtureReport, EngineError> {
-    let file = base_name(&table.source);
-    let lines = scan_points(source);
-    let line_of = |name: &str| -> Result<u64, EngineError> {
-        lines
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, l)| *l)
-            .ok_or_else(|| EngineError::Failed(format!("no POINT marker `{name}` in {file}")))
-    };
-
-    let mut request =
-        RecordRequest::new(binary).until(Location::line(&file, line_of(&table.record_until)?));
-    request.checkpoint_interval = options.checkpoint_interval;
-    let mut session = engine.record(&request)?;
-    let result = check_session(session.as_mut(), table, &file, &line_of, options);
+    let places = Places::new(table, source);
+    let mut session = open_session(engine, table, binary, &places, options.checkpoint_interval)?;
+    let result = (|| {
+        if let Some(fault) = &options.fault {
+            session.inject_fault(fault)?;
+        }
+        check_session(session.as_mut(), table, &places, !options.skip_verify)
+    })();
     let closed = session.close();
     let report = result?;
     closed?;
     Ok(report)
 }
 
+/// A place, where it is, and what is expected at each of its arrivals.
+type Wanted<'a> = (String, Location, Vec<(u32, &'a Observation)>);
+
+/// An engine answer that means "the check found something", as opposed
+/// to "the check could not run".
+fn is_finding(e: &EngineError) -> bool {
+    matches!(
+        e,
+        EngineError::Diverged { .. } | EngineError::Failed(_) | EngineError::NoLiveState { .. }
+    )
+}
+
+/// Compare every arrival in `table` with what `session` shows, by both
+/// routes, then verify strictly. A move the engine refuses is a
+/// disagreement at that arrival, not a reason to stop.
 fn check_session(
     session: &mut dyn Session,
     table: &Expectations,
-    file: &str,
-    line_of: &dyn Fn(&str) -> Result<u64, EngineError>,
-    options: &CheckOptions,
+    places: &Places,
+    verify: bool,
 ) -> Result<FixtureReport, EngineError> {
     let total_steps = session.total_steps();
-    if let Some(fault) = &options.fault {
-        session.inject_fault(fault)?;
-    }
 
-    // Every (place, arrival number, where, what to expect).
-    let mut wanted: Vec<(String, u32, Location, &Observation)> = Vec::new();
+    // Every place with the expectations of its arrivals, in table order.
+    let mut wanted: Vec<Wanted<'_>> = Vec::new();
     for point in &table.points {
-        let at = Location::line(file, line_of(&point.name)?);
-        for hit in &point.hits {
-            wanted.push((point.name.clone(), hit.hit, at.clone(), &hit.observation));
-        }
+        wanted.push((
+            point.name.clone(),
+            places.point(&point.name)?,
+            point.hits.iter().map(|h| (h.hit, &h.observation)).collect(),
+        ));
     }
     for sym in &table.symbol_points {
         wanted.push((
             sym.symbol.clone(),
-            1,
             Location::Symbol(sym.symbol.clone()),
-            &sym.observation,
+            vec![(1, &sym.observation)],
         ));
     }
 
@@ -169,58 +237,153 @@ fn check_session(
         arrival_steps: Vec::new(),
         disagreements: Vec::new(),
         boundaries: BoundaryCoverage::default(),
+        arrivals_by_boundary: BTreeMap::new(),
+        comparisons_by_field: BTreeMap::new(),
         verify: VerifyReport::default(),
     };
-    let checkpoints: BTreeSet<u64> = session.stats().checkpoint_steps.into_iter().collect();
+    let checkpoints = session.stats().checkpoint_steps;
 
-    for (place, hit, at, expected) in wanted {
-        let mut step = goto_hit(session, &at, hit)?;
-        if step.is_none() && place == table.record_until && hit == 1 {
-            // The recording stops on arrival here, so it is the last step.
-            session.seek(total_steps)?;
-            step = Some(total_steps);
-        }
-        let Some(step) = step else {
-            report.disagreements.push(Disagreement {
-                place,
-                hit,
-                step: None,
-                route: Route::ForwardFromStart,
-                mismatches: Vec::new(),
-            });
-            continue;
-        };
-        report.arrivals_checked += 1;
-        report.arrival_steps.push((place.clone(), hit, step));
-        if checkpoints.contains(&step) {
-            report.boundaries.at += 1;
-        } else if checkpoints.contains(&(step + 1)) {
-            report.boundaries.just_before += 1;
-        } else if step > 0 && checkpoints.contains(&(step - 1)) {
-            report.boundaries.just_after += 1;
-        } else {
-            report.boundaries.elsewhere += 1;
-        }
-
-        for route in [Route::ForwardFromStart, Route::SeekFromEnd] {
-            if route == Route::SeekFromEnd {
-                session.seek(total_steps)?;
-                session.seek(step)?;
+    let look = |session: &mut dyn Session,
+                report: &mut FixtureReport,
+                place: &str,
+                hit: u32,
+                step: u64,
+                route: Route,
+                expected: &Observation|
+     -> Result<(), EngineError> {
+        match observe(session, expected) {
+            Ok(actual) => {
+                for field in expected.field_names() {
+                    *report.comparisons_by_field.entry(field).or_insert(0) += 1;
+                }
+                let mismatches = compare(expected, &actual);
+                if !mismatches.is_empty() {
+                    report.disagreements.push(Disagreement {
+                        place: place.to_string(),
+                        hit,
+                        step: Some(step),
+                        route,
+                        mismatches,
+                        refused: None,
+                    });
+                }
+                Ok(())
             }
-            let mismatches = compare(expected, &observe(session, expected)?);
-            if !mismatches.is_empty() {
+            Err(e) if is_finding(&e) => {
                 report.disagreements.push(Disagreement {
-                    place: place.clone(),
+                    place: place.to_string(),
                     hit,
                     step: Some(step),
                     route,
-                    mismatches,
+                    mismatches: Vec::new(),
+                    refused: Some(e.to_string()),
                 });
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    };
+
+    for (place, at, hits) in &wanted {
+        // Route 1: from the start, one forward continue per arrival.
+        session.clear_breakpoints()?;
+        let mut found: Vec<(u32, u64, &Observation)> = Vec::new();
+        let mut blocked: Option<String> = None;
+        match session.seek(0) {
+            Ok(()) => {}
+            Err(e) if is_finding(&e) => blocked = Some(e.to_string()),
+            Err(e) => return Err(e),
+        }
+        session.add_breakpoint(at)?;
+        for (hit, expected) in hits {
+            if blocked.is_some() {
+                break;
+            }
+            // Arrival number `hit` is the `hit`-th stop; the table lists
+            // arrivals in order starting from 1.
+            let outcome = match session.continue_forward() {
+                Ok(o) => o,
+                Err(e) if is_finding(&e) => {
+                    blocked = Some(e.to_string());
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            let step = match outcome {
+                StopOutcome::Hit { step } => step,
+                // The recording stops on arrival at `record_until`, so
+                // that arrival is the last step.
+                StopOutcome::NoHit if *place == table.record_until && *hit == 1 => total_steps,
+                StopOutcome::NoHit => break,
+            };
+            look(
+                session,
+                &mut report,
+                place,
+                *hit,
+                step,
+                Route::ForwardFromStart,
+                expected,
+            )?;
+            found.push((*hit, step, expected));
+        }
+        session.clear_breakpoints()?;
+        for (hit, _) in hits
+            .iter()
+            .filter(|(h, _)| !found.iter().any(|f| f.0 == *h))
+        {
+            report.disagreements.push(Disagreement {
+                place: place.clone(),
+                hit: *hit,
+                step: None,
+                route: Route::ForwardFromStart,
+                mismatches: Vec::new(),
+                refused: blocked.clone(),
+            });
+        }
+
+        // Route 2: straight to the step from the end of the recording.
+        for (hit, step, expected) in found {
+            report.arrivals_checked += 1;
+            report.arrival_steps.push((place.clone(), hit, step));
+            let class = Boundary::classify(step, total_steps, &checkpoints);
+            *report.arrivals_by_boundary.entry(class).or_insert(0) += 1;
+            if checkpoints.contains(&step) {
+                report.boundaries.at += 1;
+            } else if checkpoints.contains(&(step + 1)) {
+                report.boundaries.just_before += 1;
+            } else if step > 0 && checkpoints.contains(&(step - 1)) {
+                report.boundaries.just_after += 1;
+            } else {
+                report.boundaries.elsewhere += 1;
+            }
+            let moved = session.seek(total_steps).and_then(|()| session.seek(step));
+            match moved {
+                Ok(()) => look(
+                    session,
+                    &mut report,
+                    place,
+                    hit,
+                    step,
+                    Route::SeekFromEnd,
+                    expected,
+                )?,
+                Err(e) if is_finding(&e) => report.disagreements.push(Disagreement {
+                    place: place.clone(),
+                    hit,
+                    step: Some(step),
+                    route: Route::SeekFromEnd,
+                    mismatches: Vec::new(),
+                    refused: Some(e.to_string()),
+                }),
+                Err(e) => return Err(e),
             }
         }
     }
 
-    report.verify = session.verify_strict()?;
+    if verify {
+        report.verify = session.verify_strict()?;
+    }
     Ok(report)
 }
 
@@ -252,10 +415,15 @@ pub struct MissedMutation {
     pub why: String,
 }
 
-/// For every observed field, record the fixture with a fault that makes
-/// the engine misreport that field and require [`check_fixture`] to
-/// fail and to name the field. Returns the mutations that were tried
-/// and those that were not caught (empty when the check does its job).
+/// Self-test of the comparison layer: for every observed field, record
+/// the fixture with a fault that makes the engine misreport that field
+/// ([`Fault::Misreport`]) and require [`check_fixture`] to fail and to
+/// name the field. Returns the mutations that were tried and those that
+/// were not caught (empty when the check does its job).
+///
+/// Only the scripted fake supports `Misreport`. Against the real engine
+/// use [`prove_engine_faults_are_caught`], which damages the replayed
+/// process instead.
 pub fn prove_mismatches_are_caught(
     engine: &dyn Engine,
     table: &Expectations,
@@ -268,6 +436,7 @@ pub fn prove_mismatches_are_caught(
         let options = CheckOptions {
             fault: Some(Fault::Misreport(m.clone())),
             checkpoint_interval: None,
+            skip_verify: true,
         };
         let report = check_fixture(engine, table, binary, source, &options)?;
         if report.disagreements.is_empty() {
@@ -286,6 +455,317 @@ pub fn prove_mismatches_are_caught(
         }
     }
     Ok((mutations, missed))
+}
+
+/// What noticed a deliberate engine fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaughtBy {
+    /// The engine moved to the arrival and the value it showed differs
+    /// from the table: the table comparison named the field (and only
+    /// that field), by both routes.
+    TableComparison,
+    /// The engine refused to move to the arrival because the replayed
+    /// registers differ from the recording there, and its refusal names
+    /// the field. The table comparison never got a state to look at.
+    EnginePublishCheck,
+}
+
+/// One row of the mutation matrix: a field, the real damage done for it
+/// and what caught it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FaultRow {
+    /// The observed field (`var:obs_global`, `reg:x9`, `flag:n`).
+    pub field: String,
+    /// The place and arrival whose step was damaged.
+    pub place: String,
+    /// Arrival number at that place.
+    pub hit: u32,
+    /// Step of that arrival.
+    pub step: u64,
+    /// Boundary class of that step.
+    pub boundary: Boundary,
+    /// The damage, in words.
+    pub damage: String,
+    /// What caught it, or `None` if nothing did.
+    pub caught_by: Option<CaughtBy>,
+    /// What the check reported (expected and actual, or the refusal).
+    pub evidence: String,
+}
+
+/// How to make one condition flag really come out wrong at a probe
+/// label: which label, which operand register of the flag-setting
+/// instruction to change beforehand, and which registers to put back
+/// afterwards so that the flags are the only thing left different.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagDamage {
+    /// The probe label right after the flag-setting instruction.
+    pub symbol: String,
+    /// The operand register whose low bit is flipped one step earlier
+    /// and flipped back on arrival.
+    pub operand: usize,
+    /// `(register, xor)` applied on arrival to undo the instruction's
+    /// wrong result in other registers.
+    pub result_fixups: Vec<(usize, u64)>,
+}
+
+fn flag_bit(flag: char) -> u64 {
+    match flag {
+        'n' => 1 << 31,
+        'z' => 1 << 30,
+        'c' => 1 << 29,
+        _ => 1 << 28,
+    }
+}
+
+/// For every observed field, do real damage to the replayed process and
+/// require the check to fail and to name that field. One recording is
+/// used; each fault is armed, checked and disarmed in turn.
+///
+/// - A variable: the stored value is changed in the replayed process's
+///   memory at an arrival ([`Fault::CorruptVariable`]). The engine
+///   compares registers only, so it still moves there. The table
+///   comparison must then report that variable and nothing else, by both
+///   routes. The damaged arrival is the second one in the table that
+///   observes the variable (the first when there is only one).
+/// - A register: the register is changed in the replayed process as it
+///   arrives at its probe label ([`Fault::CorruptRegister`]). The engine
+///   must refuse to move there and name the register.
+/// - A flag: an operand of the flag-setting instruction is changed one
+///   step before the probe label and changed back on arrival
+///   (`flag_damage` says which), so the instruction really computes
+///   different flags and nothing else is left different. The engine must
+///   refuse to move to the label and name `nzcv`, with that flag's bit
+///   differing.
+///
+/// After each fault is disarmed the same arrival must read clean again.
+pub fn prove_engine_faults_are_caught(
+    engine: &dyn Engine,
+    table: &Expectations,
+    binary: &Path,
+    source: &str,
+    checkpoint_interval: Option<u64>,
+    flag_damage: &dyn Fn(char) -> FlagDamage,
+) -> Result<Vec<FaultRow>, EngineError> {
+    let places = Places::new(table, source);
+    let mut session = open_session(engine, table, binary, &places, checkpoint_interval)?;
+    let result = (|| {
+        let mut rows = Vec::new();
+        for mutation in mutations_for(table) {
+            rows.push(prove_one(
+                session.as_mut(),
+                table,
+                &places,
+                &mutation,
+                flag_damage,
+            )?);
+        }
+        Ok(rows)
+    })();
+    let closed = session.close();
+    let rows = result?;
+    closed?;
+    Ok(rows)
+}
+
+fn prove_one(
+    session: &mut dyn Session,
+    table: &Expectations,
+    places: &Places,
+    mutation: &Mutation,
+    flag_damage: &dyn Fn(char) -> FlagDamage,
+) -> Result<FaultRow, EngineError> {
+    let field = mutation.field();
+    let stats = session.stats();
+    let total = stats.total_steps;
+    let class = |step| Boundary::classify(step, total, &stats.checkpoint_steps);
+    let missing = |what: String| EngineError::Failed(what);
+
+    // Which arrival to damage, and what the table expects there.
+    let (place, hit, at, expected): (String, u32, Location, &Observation) = match mutation {
+        Mutation::Var(name) => {
+            let arrivals: Vec<(&str, u32, &Observation)> = table
+                .points
+                .iter()
+                .flat_map(|p| {
+                    p.hits
+                        .iter()
+                        .filter(|h| h.observation.vars.contains_key(name))
+                        .map(|h| (p.name.as_str(), h.hit, &h.observation))
+                })
+                .collect();
+            let (place, hit, obs) = *arrivals
+                .get(1)
+                .or(arrivals.first())
+                .ok_or_else(|| missing(format!("no arrival observes {name}")))?;
+            (place.to_string(), hit, places.point(place)?, obs)
+        }
+        Mutation::Reg(name) => {
+            let sym = table
+                .symbol_points
+                .iter()
+                .find(|s| s.observation.regs.contains_key(name))
+                .ok_or_else(|| missing(format!("no probe label observes {name}")))?;
+            (
+                sym.symbol.clone(),
+                1,
+                Location::Symbol(sym.symbol.clone()),
+                &sym.observation,
+            )
+        }
+        Mutation::Flag(flag) => {
+            let wanted = flag_damage(*flag).symbol;
+            let sym = table
+                .symbol_points
+                .iter()
+                .find(|s| s.symbol == wanted)
+                .ok_or_else(|| missing(format!("no probe label {wanted}")))?;
+            (
+                sym.symbol.clone(),
+                1,
+                Location::Symbol(sym.symbol.clone()),
+                &sym.observation,
+            )
+        }
+    };
+    let step = goto_hit(session, &at, hit)?
+        .ok_or_else(|| missing(format!("arrival {place}#{hit} was not found")))?;
+    // Undamaged, the arrival agrees with the table.
+    let before = compare(expected, &observe(session, expected)?);
+    if !before.is_empty() {
+        return Err(missing(format!(
+            "{place}#{hit} disagrees with the table before any fault: {before:?}"
+        )));
+    }
+
+    let mut row = FaultRow {
+        field: field.clone(),
+        place: place.clone(),
+        hit,
+        step,
+        boundary: class(step),
+        damage: String::new(),
+        caught_by: None,
+        evidence: String::new(),
+    };
+
+    match mutation {
+        Mutation::Var(name) => {
+            row.damage = format!(
+                "low bit of the first byte of `{name}` flipped in the replayed process's \
+                 memory at step {step}"
+            );
+            session.inject_fault(&Fault::CorruptVariable {
+                step,
+                expr: name.clone(),
+            })?;
+            let mut seen = Vec::new();
+            for from in [0, total] {
+                session.seek(from)?;
+                session.seek(step)?;
+                seen.push(compare(expected, &observe(session, expected)?));
+            }
+            let only_this = |diff: &Vec<FieldMismatch>| diff.len() == 1 && diff[0].field == field;
+            if seen.iter().all(only_this) {
+                row.caught_by = Some(CaughtBy::TableComparison);
+                row.evidence = format!(
+                    "engine moved to step {step}; table {} / shown {} (both routes, no other \
+                     field differs)",
+                    seen[0][0].expected, seen[0][0].actual
+                );
+            } else {
+                row.evidence = format!("table comparison reported {seen:?}");
+            }
+        }
+        Mutation::Reg(_) | Mutation::Flag(_) => {
+            let (faults, verify_field, bit) = match mutation {
+                Mutation::Reg(name) => {
+                    let reg: usize = name[1..]
+                        .parse()
+                        .map_err(|_| missing(format!("not a general register: {name}")))?;
+                    row.damage = format!(
+                        "low bit of {name} flipped in the replayed process as it arrives at \
+                         step {step}"
+                    );
+                    (
+                        vec![Fault::CorruptRegister { step, reg, xor: 1 }],
+                        name.clone(),
+                        1u64,
+                    )
+                }
+                Mutation::Flag(flag) => {
+                    let recipe = flag_damage(*flag);
+                    row.damage = format!(
+                        "low bit of x{} (an operand of the flag-setting instruction that ends \
+                         at `{place}`) flipped in the replayed process at step {}, and \
+                         restored at step {step}, so only the flags it computed are wrong",
+                        recipe.operand,
+                        step - 1
+                    );
+                    let mut faults = vec![
+                        Fault::CorruptRegister {
+                            step: step - 1,
+                            reg: recipe.operand,
+                            xor: 1,
+                        },
+                        Fault::CorruptRegister {
+                            step,
+                            reg: recipe.operand,
+                            xor: 1,
+                        },
+                    ];
+                    faults.extend(recipe.result_fixups.iter().map(|(reg, xor)| {
+                        Fault::CorruptRegister {
+                            step,
+                            reg: *reg,
+                            xor: *xor,
+                        }
+                    }));
+                    (faults, "nzcv".to_string(), flag_bit(*flag))
+                }
+                Mutation::Var(_) => unreachable!("handled above"),
+            };
+            for fault in &faults {
+                session.inject_fault(fault)?;
+            }
+            session.seek(0)?;
+            match session.seek(step) {
+                Err(EngineError::Diverged { step: at, detail }) => {
+                    let named = crate::engine::parse_divergence(&detail);
+                    let right = matches!(
+                        &named,
+                        Some((f, expected, actual))
+                            if at == step && *f == verify_field && (expected ^ actual) & bit != 0
+                    );
+                    if right && session.current_step() == 0 {
+                        row.caught_by = Some(CaughtBy::EnginePublishCheck);
+                    }
+                    row.evidence = format!(
+                        "move to step {step} refused: replay diverged at step {at}: {detail}"
+                    );
+                }
+                Ok(()) => {
+                    row.evidence = format!(
+                        "the engine moved to the damaged step; table comparison there: {:?}",
+                        compare(expected, &observe(session, expected)?)
+                    );
+                }
+                Err(other) => row.evidence = format!("unexpected engine answer: {other}"),
+            }
+        }
+    }
+
+    // Disarmed, the same arrival is clean again.
+    session.clear_faults()?;
+    session.seek(0)?;
+    session.seek(step)?;
+    let after = compare(expected, &observe(session, expected)?);
+    if !after.is_empty() {
+        return Err(missing(format!(
+            "{place}#{hit} still disagrees after the fault was disarmed: {after:?}"
+        )));
+    }
+    Ok(row)
 }
 
 /// A scripted recording that agrees with `table`: arrivals are laid out
@@ -380,7 +860,13 @@ mod tests {
         // 9 single arrivals + 48 loop arrivals + 5 symbol points.
         assert_eq!(report.arrivals_checked, 9 + 48 + 5);
         assert_eq!(report.total_steps, 10 + 47 * 61);
-        assert_eq!(report.verify.steps_checked, report.total_steps);
+        assert_eq!(report.verify.points_checked, report.total_steps + 1);
+        assert_eq!(report.arrivals_by_boundary.values().sum::<u32>(), 62);
+        // Every field of every arrival is compared once per route.
+        assert_eq!(report.comparisons_by_field["var:obs_global"], 2 * 57);
+        assert_eq!(report.comparisons_by_field["var:i"], 2 * 48);
+        assert_eq!(report.comparisons_by_field["reg:x11"], 2);
+        assert_eq!(report.comparisons_by_field["flag:n"], 2 * 5);
         assert_eq!(engine.counters.closes.get(), 1);
         // The last arrival is the end of the recording.
         assert_eq!(
@@ -453,11 +939,12 @@ mod tests {
         let options = CheckOptions {
             fault: Some(Fault::CorruptReplay { step: 1000 }),
             checkpoint_interval: None,
+            skip_verify: false,
         };
         let report = check(&engine, &options);
         assert!(report.disagreements.is_empty());
         assert!(!report.is_clean());
-        assert_eq!(report.verify.first_differing_step, Some(1000));
+        assert_eq!(report.verify.first_differing_step(), Some(1000));
     }
 
     #[test]
@@ -536,11 +1023,17 @@ mod tests {
             fn registers(&mut self) -> Result<crate::engine::Registers, EngineError> {
                 self.0.registers()
             }
-            fn verify_strict(&mut self) -> Result<VerifyReport, EngineError> {
-                self.0.verify_strict()
+            fn verify(
+                &mut self,
+                mode: crate::engine::VerifyMode,
+            ) -> Result<VerifyReport, EngineError> {
+                self.0.verify(mode)
             }
             fn inject_fault(&mut self, _fault: &Fault) -> Result<(), EngineError> {
                 Ok(())
+            }
+            fn clear_faults(&mut self) -> Result<(), EngineError> {
+                self.0.clear_faults()
             }
             fn stats(&self) -> crate::engine::SessionStats {
                 self.0.stats()

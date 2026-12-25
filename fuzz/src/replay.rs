@@ -20,10 +20,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use std::collections::BTreeMap;
+
 use chronos_tests::engine::{
-    goto_hit, observe, Engine, EngineError, Fault, Location, RecordRequest,
+    goto_hit, observe, replayed_step_near, Boundary, Engine, EngineError, Fault, Location,
+    RecordRequest,
 };
-use chronos_tests::obs::{compare, FieldMismatch, Mutation, Observation};
+use chronos_tests::obs::{compare, FieldMismatch, Observation};
 use chronos_tests::Watchdog;
 use serde::Serialize;
 
@@ -69,9 +72,12 @@ pub enum KnownBad {
     Standalone,
     /// Expect the wrong value at the first mark. Caught by the observe stage.
     ExpectedMark,
-    /// Make the engine misreport the checksum. Caught by the observe stage.
+    /// Flip a bit of the stored checksum in the replayed process's
+    /// memory at the first mark, so what the debugger shows there is
+    /// wrong. Caught by the observe stage.
     Observation,
-    /// Disturb the replay. Caught by the verify stage.
+    /// Flip a bit of a register in the replayed process halfway through
+    /// the recording. Caught by the verify stage.
     Replay,
 }
 
@@ -161,6 +167,10 @@ pub struct CaseReport {
     pub kinds: Vec<SnippetKind>,
     /// Steps recorded by the engine, when it got that far.
     pub total_steps: Option<u64>,
+    /// What the engine stages covered, for a case that passed them all.
+    pub engine: Option<EngineReport>,
+    /// Wall-clock time of the whole case, in milliseconds.
+    pub wall_ms: u64,
 }
 
 /// Settings of a replay-lane run.
@@ -184,6 +194,26 @@ pub struct ReplayConfig {
     pub extra_cflags: Vec<String>,
     /// Print a line per case.
     pub verbose: bool,
+    /// Steps between checkpoints for every recording. `None` picks one
+    /// per program from its estimated length (see
+    /// [`checkpoint_interval_for`]).
+    pub checkpoint_interval: Option<u64>,
+}
+
+/// The checkpoint interval the lane records a program with when none is
+/// given: the smallest power of two from 16 to 256 that keeps the
+/// estimated recording within about 800 checkpoints.
+///
+/// Strict verification rebuilds every step from the nearest checkpoint,
+/// so its cost per step grows with the interval, and the engine stops
+/// taking checkpoints after 1024. The interval is a function of the seed
+/// alone, so a case reproduces with the same one.
+pub fn checkpoint_interval_for(est_steps: u64) -> u64 {
+    let mut interval = 16;
+    while interval < 256 && est_steps / interval > 800 {
+        interval *= 2;
+    }
+    interval
 }
 
 /// A generated program on disk.
@@ -206,8 +236,22 @@ pub struct EngineReport {
     pub total_steps: u64,
     /// Marks whose value was compared (including the final one).
     pub marks_checked: u32,
-    /// Steps covered by strict verification.
-    pub verified_steps: u64,
+    /// Points covered by strict verification (every step, 0 to the last).
+    pub verified_points: u64,
+    /// The same, per boundary class.
+    pub by_boundary: BTreeMap<Boundary, u64>,
+    /// Retained checkpoints.
+    pub checkpoints: u64,
+    /// Steps between checkpoints in this recording.
+    pub checkpoint_interval: u64,
+    /// Mismatching fields, acquisition errors and retries the strict
+    /// pass reported. A passing case has zero of each; they are carried
+    /// from the engine's report rather than assumed.
+    pub mismatching_fields: u64,
+    /// See `mismatching_fields`.
+    pub acquisition_errors: u64,
+    /// See `mismatching_fields`.
+    pub retries: u64,
 }
 
 /// Write the source and compile it (stage 1).
@@ -320,16 +364,21 @@ pub fn check_standalone(config: &ReplayConfig, case: &ReplayCase) -> Result<(), 
 
 /// Record, observe and verify one case through the engine (stages 3-5).
 ///
-/// `fault` is armed right after recording. The session is closed on
-/// every path.
+/// `known_bad` arms the matching deliberate defect after recording. The
+/// session is closed on every path. Verification is strict: every step,
+/// one attempt, and any mismatch or acquisition error fails the case.
 pub fn check_with_engine(
     engine: &dyn Engine,
     case: &ReplayCase,
-    fault: Option<&Fault>,
+    known_bad: Option<KnownBad>,
+    checkpoint_interval: Option<u64>,
 ) -> Result<EngineReport, CaseFailure> {
     let program = &case.program;
     let stop = Location::line(CASE_SOURCE_NAME, program.final_mark.line);
-    let request = RecordRequest::new(&case.binary).until(stop);
+    let interval =
+        checkpoint_interval.unwrap_or_else(|| checkpoint_interval_for(program.est_steps));
+    let mut request = RecordRequest::new(&case.binary).until(stop);
+    request.checkpoint_interval = Some(interval);
     let mut session = engine
         .record(&request)
         .map_err(|e| CaseFailure::from_engine(Stage::Record, "record", e))?;
@@ -339,17 +388,29 @@ pub fn check_with_engine(
         if total_steps == 0 {
             return Err(CaseFailure::at(Stage::Record, "recording has no steps"));
         }
-        if let Some(fault) = fault {
-            let fault = match fault {
-                // A step inside this particular recording.
-                Fault::CorruptReplay { .. } => Fault::CorruptReplay {
-                    step: total_steps / 2,
-                },
-                other => other.clone(),
-            };
+        let stats = session.stats();
+        if stats.exit_code.is_some() {
+            return Err(CaseFailure::at(
+                Stage::Record,
+                format!(
+                    "the program exited (status {:?}) before reaching the final mark",
+                    stats.exit_code
+                ),
+            ));
+        }
+        let inject = |session: &mut dyn chronos_tests::engine::Session, fault: Fault| {
             session
                 .inject_fault(&fault)
-                .map_err(|e| CaseFailure::from_engine(Stage::Record, "inject fault", e))?;
+                .map_err(|e| CaseFailure::from_engine(Stage::Record, "inject fault", e))
+        };
+        if known_bad == Some(KnownBad::Replay) {
+            let step = replayed_step_near(&stats, total_steps / 2).ok_or_else(|| {
+                CaseFailure::at(
+                    Stage::Record,
+                    "no replayed step to damage in this recording",
+                )
+            })?;
+            inject(session.as_mut(), Fault::CorruptReplay { step })?;
         }
 
         // Intermediate marks: go to the single arrival at each line.
@@ -381,6 +442,17 @@ pub fn check_with_engine(
                 });
             }
             previous_step = step;
+            if known_bad == Some(KnownBad::Observation) && marks_checked == 0 {
+                // Real damage: the stored checksum is changed in the
+                // memory of every replayed process that reaches this step.
+                inject(
+                    session.as_mut(),
+                    Fault::CorruptVariable {
+                        step,
+                        expr: mark.expr.clone(),
+                    },
+                )?;
+            }
             check_mark(session.as_mut(), mark, step)?;
             marks_checked += 1;
         }
@@ -395,28 +467,43 @@ pub fn check_with_engine(
         let report = session
             .verify_strict()
             .map_err(|e| CaseFailure::from_engine(Stage::Verify, "strict verification", e))?;
-        if !report.is_clean() {
+        if !report.strict_pass() {
             return Err(CaseFailure {
                 stage: Stage::Verify,
                 not_wired: false,
-                reason: "replay does not reproduce the recording".to_string(),
-                first_differing_step: report.first_differing_step,
-                mismatches: report.mismatches,
+                reason: format!(
+                    "strict replay verification failed: {} of {} points mismatched ({} fields), \
+                     {} acquisition error(s), {} retries",
+                    report.mismatched_points(),
+                    report.points_checked,
+                    report.mismatches.len(),
+                    report.acquisition_errors.len(),
+                    report.retries
+                ),
+                first_differing_step: report.first_differing_step(),
+                mismatches: report.first_field_mismatches(),
             });
         }
-        if report.steps_checked != total_steps {
+        if report.points_checked != total_steps + 1 {
             return Err(CaseFailure::at(
                 Stage::Verify,
                 format!(
-                    "strict verification covered {} of {total_steps} steps",
-                    report.steps_checked
+                    "strict verification covered {} of {} points",
+                    report.points_checked,
+                    total_steps + 1
                 ),
             ));
         }
         Ok(EngineReport {
             total_steps,
             marks_checked,
-            verified_steps: report.steps_checked,
+            verified_points: report.points_checked,
+            by_boundary: report.by_boundary.clone(),
+            checkpoints: stats.checkpoint_steps.len() as u64,
+            checkpoint_interval: interval,
+            mismatching_fields: report.mismatches.len() as u64,
+            acquisition_errors: report.acquisition_errors.len() as u64,
+            retries: report.retries,
         })
     })();
 
@@ -469,6 +556,8 @@ pub fn run_replay_case(config: &ReplayConfig, engine: &dyn Engine, seed: u64) ->
 
     let mut passed = Vec::new();
     let mut total_steps = None;
+    let mut engine_report = None;
+    let started = std::time::Instant::now();
     let outcome: Result<(), CaseFailure> = (|| {
         let mut case = build_case(config, expected.clone())?;
         passed.push(Stage::Compile);
@@ -480,24 +569,21 @@ pub fn run_replay_case(config: &ReplayConfig, engine: &dyn Engine, seed: u64) ->
         if config.standalone_only {
             return Ok(());
         }
-        let fault = match config.known_bad {
-            Some(KnownBad::ExpectedMark) => {
-                case.program.marks[0].value = case.program.marks[0].value.wrapping_add(1);
-                None
-            }
-            Some(KnownBad::Observation) => Some(Fault::Misreport(Mutation::Var("chk".to_string()))),
-            Some(KnownBad::Replay) => Some(Fault::CorruptReplay { step: 0 }),
-            Some(KnownBad::Standalone) | None => None,
-        };
-        let report = check_with_engine(engine, &case, fault.as_ref()).inspect_err(|f| {
-            // Stages before the failing one did complete.
-            for s in [Stage::Record, Stage::Observe] {
-                if s < f.stage {
-                    passed.push(s);
+        if config.known_bad == Some(KnownBad::ExpectedMark) {
+            // The expectation is wrong, the engine is left alone.
+            case.program.marks[0].value = case.program.marks[0].value.wrapping_add(1);
+        }
+        let report = check_with_engine(engine, &case, config.known_bad, config.checkpoint_interval)
+            .inspect_err(|f| {
+                // Stages before the failing one did complete.
+                for s in [Stage::Record, Stage::Observe] {
+                    if s < f.stage {
+                        passed.push(s);
+                    }
                 }
-            }
-        })?;
+            })?;
         total_steps = Some(report.total_steps);
+        engine_report = Some(report);
         passed.extend([Stage::Record, Stage::Observe, Stage::Verify]);
         Ok(())
     })();
@@ -514,6 +600,8 @@ pub fn run_replay_case(config: &ReplayConfig, engine: &dyn Engine, seed: u64) ->
                 artifact_dir: None,
                 kinds,
                 total_steps,
+                engine: engine_report.clone(),
+                wall_ms: started.elapsed().as_millis() as u64,
             }
         }
         Err(failure) if failure.not_wired => {
@@ -526,6 +614,8 @@ pub fn run_replay_case(config: &ReplayConfig, engine: &dyn Engine, seed: u64) ->
                 artifact_dir: None,
                 kinds,
                 total_steps,
+                engine: engine_report.clone(),
+                wall_ms: started.elapsed().as_millis() as u64,
             }
         }
         Err(failure) => {
@@ -541,6 +631,8 @@ pub fn run_replay_case(config: &ReplayConfig, engine: &dyn Engine, seed: u64) ->
                 artifact_dir,
                 kinds,
                 total_steps,
+                engine: engine_report.clone(),
+                wall_ms: started.elapsed().as_millis() as u64,
             }
         }
     }
@@ -871,6 +963,148 @@ impl ReplaySummary {
     }
 }
 
+/// One case in the machine-readable summary.
+#[derive(Debug, Serialize)]
+struct CaseDoc {
+    seed: u64,
+    verdict: &'static str,
+    stages_passed: Vec<&'static str>,
+    snippet_kinds: Vec<&'static str>,
+    total_steps: Option<u64>,
+    checkpoint_interval: Option<u64>,
+    checkpoints: Option<u64>,
+    marks_checked: Option<u32>,
+    verified_points: Option<u64>,
+    points_by_boundary: Option<BTreeMap<Boundary, u64>>,
+    wall_ms: u64,
+    failed_stage: Option<&'static str>,
+    failure: Option<String>,
+    first_differing_step: Option<u64>,
+    artifact_dir: Option<String>,
+}
+
+/// The machine-readable summary of a replay-lane run.
+#[derive(Debug, Serialize)]
+struct SummaryDoc {
+    schema: u32,
+    lane: &'static str,
+    engine: String,
+    stages: &'static str,
+    verification: &'static str,
+    known_bad: Option<&'static str>,
+    result: &'static str,
+    cases: usize,
+    passed: usize,
+    failed: usize,
+    not_wired: usize,
+    caught_known_bad: Option<usize>,
+    total_steps: u64,
+    marks_checked: u64,
+    verified_points: u64,
+    points_by_boundary: BTreeMap<Boundary, u64>,
+    mismatches_in_passing_cases: u64,
+    acquisition_errors_in_passing_cases: u64,
+    retries: u64,
+    seeds: Vec<u64>,
+    snippet_coverage: BTreeMap<&'static str, usize>,
+    wall_seconds: u64,
+    compiler: String,
+    compiler_target: String,
+    rustc_version: &'static str,
+    git_commit: Option<String>,
+    environment: serde_json::Value,
+    case_reports: Vec<CaseDoc>,
+}
+
+impl ReplaySummary {
+    /// The machine-readable form of this run, as pretty JSON.
+    pub fn to_json(&self, config: &ReplayConfig) -> String {
+        let count = |v: Verdict| self.cases.iter().filter(|c| c.verdict == v).count();
+        let engine_reports = || self.cases.iter().filter_map(|c| c.engine.as_ref());
+        let mut by_boundary: BTreeMap<Boundary, u64> = BTreeMap::new();
+        for e in engine_reports() {
+            for (class, n) in &e.by_boundary {
+                *by_boundary.entry(*class).or_insert(0) += n;
+            }
+        }
+        let doc = SummaryDoc {
+            schema: 1,
+            lane: "replay",
+            engine: self.engine.clone(),
+            stages: if self.compile_only {
+                "compile only; replay not exercised"
+            } else if self.standalone_only {
+                "compile + standalone; replay not exercised"
+            } else {
+                "compile, standalone, record, observe at marks, strict verify"
+            },
+            verification: "strict: every step, start, end and checkpoint boundaries included, one attempt per step",
+            known_bad: self.known_bad.map(KnownBad::name),
+            result: match self.result() {
+                LaneResult::Pass => "pass",
+                LaneResult::Fail => "fail",
+                LaneResult::Incomplete => "incomplete",
+            },
+            cases: self.cases.len(),
+            passed: count(Verdict::Pass),
+            failed: count(Verdict::Fail),
+            not_wired: count(Verdict::NotWired),
+            caught_known_bad: self
+                .known_bad
+                .map(|_| self.cases.iter().filter(|c| self.case_ok(c)).count()),
+            total_steps: engine_reports().map(|e| e.total_steps).sum(),
+            marks_checked: engine_reports().map(|e| u64::from(e.marks_checked)).sum(),
+            verified_points: engine_reports().map(|e| e.verified_points).sum(),
+            points_by_boundary: by_boundary,
+            mismatches_in_passing_cases: engine_reports().map(|e| e.mismatching_fields).sum(),
+            acquisition_errors_in_passing_cases: engine_reports()
+                .map(|e| e.acquisition_errors)
+                .sum(),
+            retries: engine_reports().map(|e| e.retries).sum(),
+            seeds: self.seeds(),
+            snippet_coverage: coverage(&self.seeds())
+                .into_iter()
+                .map(|(k, n)| (k.name(), n))
+                .collect(),
+            wall_seconds: self.cases.iter().map(|c| c.wall_ms).sum::<u64>() / 1000,
+            compiler: config.toolchain.version(),
+            compiler_target: config.toolchain.machine(),
+            rustc_version: crate::RUSTC_VERSION,
+            git_commit: git_commit(),
+            environment: chronos_tests::environment_note(),
+            case_reports: self
+                .cases
+                .iter()
+                .map(|c| CaseDoc {
+                    seed: c.seed,
+                    verdict: match c.verdict {
+                        Verdict::Pass => "pass",
+                        Verdict::Fail => "fail",
+                        Verdict::NotWired => "not_wired",
+                    },
+                    stages_passed: c.stages_passed.iter().map(|s| s.name()).collect(),
+                    snippet_kinds: c.kinds.iter().map(|k| k.name()).collect(),
+                    total_steps: c.total_steps,
+                    checkpoint_interval: c.engine.as_ref().map(|e| e.checkpoint_interval),
+                    checkpoints: c.engine.as_ref().map(|e| e.checkpoints),
+                    marks_checked: c.engine.as_ref().map(|e| e.marks_checked),
+                    verified_points: c.engine.as_ref().map(|e| e.verified_points),
+                    points_by_boundary: c.engine.as_ref().map(|e| e.by_boundary.clone()),
+                    wall_ms: c.wall_ms,
+                    failed_stage: c.failure.as_ref().map(|f| f.stage.name()),
+                    failure: c.failure.as_ref().map(|f| f.reason.clone()),
+                    first_differing_step: c.failure.as_ref().and_then(|f| f.first_differing_step),
+                    artifact_dir: c.artifact_dir.as_ref().map(|d| d.display().to_string()),
+                })
+                .collect(),
+        };
+        let mut text = serde_json::to_string_pretty(&doc)
+            .unwrap_or_else(|e| format!("{{\"error\": \"{e}\"}}"));
+        text.push('\n');
+        text
+    }
+}
+
 /// Run the replay lane over `seeds`, stopping early when `keep_going`
 /// says so (used for time budgets). At least one seed always runs.
 pub fn run_replay_lane(
@@ -891,7 +1125,16 @@ pub fn run_replay_lane(
                 Verdict::Fail => "FAIL",
                 Verdict::NotWired => "NOT WIRED",
             };
-            eprintln!("[chronos-fuzz] replay seed {seed:#018x} {word}");
+            let detail = report.engine.as_ref().map_or_else(String::new, |e| {
+                format!(
+                    " steps={} checkpoint_interval={} verified_points={} marks={}",
+                    e.total_steps, e.checkpoint_interval, e.verified_points, e.marks_checked
+                )
+            });
+            eprintln!(
+                "[chronos-fuzz] replay seed {seed:#018x} {word}{detail} ({:.1}s)",
+                report.wall_ms as f64 / 1000.0
+            );
         }
         cases.push(report);
     }
