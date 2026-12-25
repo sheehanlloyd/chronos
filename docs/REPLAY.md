@@ -118,4 +118,6 @@ such as SIGSEGV), thread or process creation, `exec` and the target's own
 `brk` instructions stop the recording with `Unsupported`. Examples:
 `signal_self`, `null_deref`, `fork_child`, `thread_create`, `exec_self`;
 test: `unsupported_events.rs`. The same events
-during a replay fail the move and leave the session where it was.
+during a replay fail the move and leave the session where it was, except
+that a signal sent from outside to a checkpoint or a replay process is
+discarded (test: `outside_signals.rs`).

@@ -35,13 +35,14 @@ Run one file with `cargo test -p <crate> --test <name>`.
 
 | Crate | Tests | Checks |
 |---|---|---|
-| `chronos-ptrace` | `process_control` | launch, register read at entry, run to exit |
+| `chronos-ptrace` | `process_control` | launch, register read at entry, run to exit; the target's process group; a checkpoint with a signal pending or an unreadable child pid |
 | `chronos-dwarf` | `translation`, `line_table`, `die_types` | address translation for PIE and non-PIE builds, line tables, variable and type information |
 | `chronos-core` | `breakpoints`, `source_breakpoints`, `source_stepping`, `syscall_step` | live breakpoints, stepping by instruction and by line, `stepi` over a system call |
 | `chronos-core` | `backtrace`, `variables` | unwinding and `print` |
 | `chronos-record` | `replay_fidelity`, `replay_soak` | the strict replay check (below); `replay_soak` repeats it on several threads (`CHRONOS_SOAK_RUNS=5 CHRONOS_SOAK_THREADS=4 cargo test -p chronos-record --test replay_soak soak -- --ignored`) |
 | `chronos-record` | `seek`, `reverse`, `breakpoints`, `step_count` | seek results, reverse stepping and continue, engine breakpoints, one step per instruction at every checkpoint interval |
-| `chronos-record` | `refusal`, `unsupported_events` | refused imports; signals, process creation and `exec` stop a recording with a typed error |
+| `chronos-record` | `refusal`, `unsupported_events` | refused imports; a signal, a crash, a child process, a thread and `exec` each stop a recording with a typed error |
+| `chronos-record` | `outside_signals` | signals sent from outside to a session's processes: seeks and the strict check still pass, a recording in progress is rejected |
 | `chronos-record` | `lifecycle`, `memory_fault` | budgets, cancellation and process cleanup; the test-only memory fault |
 | `chronos-cli` | `breakpoints`, `session_state`, `live_smoke` | the web UI backend on real recordings; `chronos ui` over HTTP |
 | `chronos-server` | `http_api` | HTTP API, access rules and error codes against the mock backend |
