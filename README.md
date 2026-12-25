@@ -4,7 +4,7 @@ Chronos is a reverse-execution debugger for single-threaded C programs on
 AArch64 Linux, written in Rust. It records a run by single-stepping the
 program from `main` under ptrace and keeps a checkpoint every 64
 instructions. Stepping backwards, reverse-continuing to a breakpoint or
-dragging a timeline then lands on the exact earlier state, from a terminal
+dragging a timeline replays the run to that earlier point, from a terminal
 REPL or a local web UI.
 
 ![The web UI stopped on a breakpoint after a reverse continue](docs/img/live-breakpoint-hit.png)
@@ -90,8 +90,10 @@ Both record from `main` to its last line; `--stop file.c:line` or `--to-exit`
 choose another end. `chronos debug <target>` is a forward debugger without
 recording.
 
+## Running in a Linux ARM64 VM
+
 On an x86-64 machine or a Mac, run Chronos inside a Linux ARM64 virtual
-machine: [docs/REPRODUCE.md](docs/REPRODUCE.md) has the steps for the QEMU
+machine. [docs/REPRODUCE.md](docs/REPRODUCE.md) has the steps for the QEMU
 setup this project is tested in.
 
 ## How it works
@@ -139,9 +141,9 @@ make verify
 runs formatting and lint checks, builds the examples, runs the unit and
 integration tests (which drive real processes), then records and replays
 generated C programs, comparing every step, and confirms that deliberately
-broken runs are reported. Logs go to `target/evidence/`. `make stress` and
-`make bench` go further. On any other Linux host, `make host-check` runs the
-tests that need no ptrace.
+broken runs are reported. Logs go to `target/evidence/`. `make stress` runs
+more generated programs and `make bench` times recording and seeks. On any
+other Linux host, `make host-check` runs the tests that need no ptrace.
 
 ## Repository layout
 
