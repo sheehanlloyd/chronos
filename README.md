@@ -92,7 +92,7 @@ Four tests that inject a fault on purpose each fail the same check.
 | `bench_long`, stress | 327,727 | 230.8 s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
 
 All of this was measured on Ubuntu 24.04 ARM64, kernel 6.8, under QEMU on an
-x86_64 host. Raw data and the exact commands: [docs/EVIDENCE.md](docs/EVIDENCE.md)
+x86_64 host. Raw data and the exact commands: [docs/TESTING.md](docs/TESTING.md)
 and [evidence/](evidence/).
 
 ## Quick start
@@ -141,7 +141,7 @@ matched against the recorded PCs, so reverse-continue is a lookup and one
 seek.
 
 More: [docs/REPLAY.md](docs/REPLAY.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
-[docs/AARCH64.md](docs/AARCH64.md), [docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md),
+[docs/AARCH64.md](docs/AARCH64.md), [docs/ENGINE.md](docs/ENGINE.md),
 [docs/UI_API.md](docs/UI_API.md).
 
 ## Scope
@@ -156,7 +156,7 @@ More: [docs/REPLAY.md](docs/REPLAY.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE
 - Replay runs the program again from a checkpoint, system calls included,
   and is checked against the recording on the general registers.
 - Tested on Ubuntu 24.04 ARM64 (kernel 6.8, gcc 13.3.0, glibc 2.39) under
-  QEMU; the runs are in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+  QEMU; the runs are in [docs/TESTING.md](docs/TESTING.md).
 
 ## Testing
 
