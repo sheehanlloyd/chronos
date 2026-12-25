@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "tool": "chronos-bench",
+  "tool_version": "0.1.0",
+  "status": "complete",
+  "error": null,
+  "engine": "chronos-record",
+  "command_line": [
+    "/home/user/wt/track-b/target/aarch64-unknown-linux-gnu/release/chronos-bench",
+    "--fixture",
+    "short",
+    "--mode",
+    "stress",
+    "--concurrency",
+    "4",
+    "--iterations",
+    "5",
+    "--out-dir",
+    "evidence/bench/bench_short-stress",
+    "--environment",
+    "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
+  ],
+  "started_unix_s": 1798175286,
+  "budgets": {
+    "seed": 1,
+    "iterations": 5,
+    "seek_samples": 64,
+    "reverse_samples": 32,
+    "checkpoint_interval": null,
+    "mode": "stress",
+    "concurrency": 4
+  },
+  "fixture": {
+    "name": "bench_short",
+    "source": "/home/user/wt/track-b/examples/bench_short.c",
+    "binary": "/home/user/wt/track-b/examples/build/bench_short",
+    "end_line": 34,
+    "dense_line": 28,
+    "dense_hits": 16,
+    "sparse_line": 30,
+    "sparse_hits": 1
+  },
+  "host": {
+    "uname_sysname": "Linux",
+    "uname_machine": "aarch64",
+    "uname_release": "6.8.0-155-generic",
+    "cpu_model": "implementer 0x00 part 0x051 variant 0x0 revision 0",
+    "cores": 4,
+    "glibc_version": "2.39",
+    "gcc_version": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+    "rustc_version": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+    "virtualization": {
+      "verdict": "emulated",
+      "evidence": [
+        "cpuinfo: CPU implementer 0x00 (QEMU software CPU model)",
+        "dmi sys_vendor: QEMU",
+        "dmi product_name: QEMU Virtual Machine"
+      ]
+    },
+    "measured_on": "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
+    "declared_environment": "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware",
+    "git_commit": "fa78d9259578ea1f3e771263a23ca375c70a6463",
+    "git_dirty": true
+  },
+  "samples_file": "samples.csv",
+  "sample_count": 460,
+  "metrics": {
+    "checkpoint_rss_counted": {
+      "unit": "count",
+      "count": 5,
+      "min": 4,
+      "p50": 4,
+      "p95": 4,
+      "max": 4,
+      "mean": 4.0
+    },
+    "checkpoint_rss_sum": {
+      "unit": "kB",
+      "count": 5,
+      "min": 320,
+      "p50": 320,
+      "p95": 320,
+      "max": 320,
+      "mean": 320.0
+    },
+    "checkpoints_retained": {
+      "unit": "count",
+      "count": 5,
+      "min": 4,
+      "p50": 4,
+      "p95": 4,
+      "max": 4,
+      "mean": 4.0
+    },
+    "debugger_peak_rss": {
+      "unit": "kB",
+      "count": 5,
+      "min": 3228,
+      "p50": 3264,
+      "p95": 3328,
+      "max": 3328,
+      "mean": 3281.6
+    },
+    "record_throughput": {
+      "unit": "steps_per_s",
+      "count": 5,
+      "min": 613,
+      "p50": 793,
+      "p95": 1014,
+      "max": 1014,
+      "mean": 805.6
+    },
+    "record_wall": {
+      "unit": "ns",
+      "count": 5,
+      "min": 226612480,
+      "p50": 289837872,
+      "p95": 375099136,
+      "max": 375099136,
+      "mean": 293328604.8
+    },
+    "reverse_continue_dense": {
+      "unit": "ns",
+      "count": 80,
+      "min": 5007472,
+      "p50": 26812880,
+      "p95": 59099664,
+      "max": 104491760,
+      "mean": 30812944.4
+    },
+    "reverse_continue_dense_no_hit": {
+      "unit": "ns",
+      "count": 5,
+      "min": 6777104,
+      "p50": 8001344,
+      "p95": 9107936,
+      "max": 9107936,
+      "mean": 7897257.6
+    },
+    "reverse_continue_sparse": {
+      "unit": "ns",
+      "count": 5,
+      "min": 18338944,
+      "p50": 23436320,
+      "p95": 34238000,
+      "max": 34238000,
+      "mean": 26012358.4
+    },
+    "reverse_continue_sparse_no_hit": {
+      "unit": "ns",
+      "count": 5,
+      "min": 5397344,
+      "p50": 8295584,
+      "p95": 9852736,
+      "max": 9852736,
+      "mean": 7564022.4
+    },
+    "seek": {
+      "unit": "ns",
+      "count": 320,
+      "min": 6304416,
+      "p50": 28244224,
+      "p95": 54059760,
+      "max": 88044384,
+      "mean": 29514719.8
+    },
+    "steps_after_last_checkpoint": {
+      "unit": "steps",
+      "count": 5,
+      "min": 38,
+      "p50": 38,
+      "p95": 38,
+      "max": 38,
+      "mean": 38.0
+    },
+    "syscall_steps": {
+      "unit": "steps",
+      "count": 5,
+      "min": 0,
+      "p50": 0,
+      "p95": 0,
+      "max": 0,
+      "mean": 0.0
+    },
+    "total_steps": {
+      "unit": "steps",
+      "count": 5,
+      "min": 230,
+      "p50": 230,
+      "p95": 230,
+      "max": 230,
+      "mean": 230.0
+    }
+  },
+  "cleanup": {
+    "clean": true,
+    "iterations": [
+      {
+        "leftover_pids": [],
+        "zombie_pids": [],
+        "clean": true
+      },
+      {
+        "leftover_pids": [],
+        "zombie_pids": [],
+        "clean": true
+      },
+      {
+        "leftover_pids": [],
+        "zombie_pids": [],
+        "clean": true
+      },
+      {
+        "leftover_pids": [],
+        "zombie_pids": [],
+        "clean": true
+      },
+      {
+        "leftover_pids": [],
+        "zombie_pids": [],
+        "clean": true
+      }
+    ]
+  },
+  "notes": [
+    "These are raw measurements of one machine in one configuration; they are not a performance claim.",
+    "Percentiles are nearest-rank over the raw samples in samples.csv.",
+    "Run mode: stress with 4 recorder(s) at once.",
+    "SOFTWARE EMULATION: the aarch64 CPU is a QEMU software model (TCG), not real aarch64 hardware. Timings here are those of an emulator and say nothing about real hardware.",
+    "Declared environment: QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware",
+    "The working tree had uncommitted changes."
+  ]
+}

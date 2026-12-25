@@ -1,0 +1,15 @@
+# Run on the x86_64 host; the benchmark itself executes inside the emulated AArch64 guest.
+# Guest: QEMU virt, CPU model max (software emulation, TCG, no KVM), 4 cores, 6 GB, Ubuntu 24.04, kernel 6.8.0-155-generic.
+# These timings are those of an emulator, not of ARM64 hardware.
+REPO=/home/user/wt/track-b VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chronos-bench \
+  --fixture long --mode stress --concurrency 4 --iterations 1 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 \
+  --out-dir evidence/bench/bench_long-stress \
+  --environment "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
+
+# Equivalent on an AArch64 Linux machine:
+#   cargo run --release -p chronos-bench -- --fixture long --mode stress --concurrency 4 --iterations 1 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 --out-dir evidence/bench/bench_long-stress --environment "<what the machine is>"
+
+# Stress mode: the measured recorder plus three more chronos-bench processes that record the same
+# fixture in a loop (with the engine's default checkpoint interval) until the measurement ends.
+# Guest load: before 04:58:45 load average 0.64, 0.88, 1.01; after 05:03:31 load average 4.60, 3.40, 2.06 (the load is the three extra recorders this mode starts). Whole run: 4 min 39 s wall.
+# The guest is shared with one other user, whose unlocked runs are not excluded by the lock.
