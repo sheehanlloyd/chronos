@@ -9,12 +9,15 @@
 //! flags are derived from the trace entry under the cursor, so scrubbing the
 //! timeline visibly changes `i` and `counter` in the UI.
 //!
-//! Nothing here talks to a real process; it exists so the M7 UI can be built
-//! and demoed before M5/M6 land.
+//! Nothing here talks to a real process; it exists so the UI and the HTTP
+//! contract can be built and tested without a target. It reports itself as
+//! [`BackendKind::Mock`], which the UI turns into a visible "MOCK DATA"
+//! badge. [`MockBackend::failed`] simulates a session that could not start.
 
 use crate::types::{
-    Breakpoint, Checkpoint, Frame, Gpr, LocalsResponse, Location, Pstate, PstateFlags, Registers,
-    SessionState, SourceFile, Status, StopReason, Timeline, TimelineHit, Variable,
+    BackendKind, BreakTarget, Breakpoint, Capabilities, Checkpoint, CommandError, ErrorCode, Frame,
+    Gpr, LocalsResponse, Location, Pstate, PstateFlags, Registers, SessionState, SourceEntry,
+    SourceError, SourceFile, Status, StopReason, Timeline, TimelineHit, Variable, Verb,
 };
 use crate::{Command, DebugBackend};
 
@@ -37,6 +40,9 @@ int main(void) {
 
 /// File name the mock session reports for all of `main`.
 const FILE: &str = "loop_counter.c";
+
+/// Source id of [`FILE`], the only readable source of the mock session.
+const SOURCE_ID: &str = "mock-loop-counter";
 
 /// Fake load address of `main`; line N maps to `MAIN_BASE + 4 * N` so PCs look
 /// like AArch64 text addresses and move as the line moves.
@@ -68,6 +74,10 @@ pub struct MockBackend {
     hits: Vec<TimelineHit>,
     stop_reason: StopReason,
     checkpoints: Vec<Checkpoint>,
+    /// Verbs this instance advertises and accepts.
+    verbs: Vec<Verb>,
+    /// When set, the session is failed and this is the engine's message.
+    failure: Option<String>,
 }
 
 impl Default for MockBackend {
@@ -99,7 +109,24 @@ impl MockBackend {
             hits: Vec::new(),
             stop_reason: StopReason::Entry,
             checkpoints,
+            verbs: Verb::ALL.to_vec(),
+            failure: None,
         }
+    }
+
+    /// A session that failed to start, with `message` as the engine's
+    /// explanation. Every command is refused with `session_failed`.
+    pub fn failed(message: impl Into<String>) -> Self {
+        let mut mock = Self::new();
+        mock.failure = Some(message.into());
+        mock
+    }
+
+    /// Stop advertising (and accepting) the given verbs, to exercise the
+    /// UI's capability-driven controls.
+    pub fn without_verbs(mut self, verbs: &[Verb]) -> Self {
+        self.verbs.retain(|v| !verbs.contains(v));
+        self
     }
 
     /// The line-granular trace of the whole program run.
@@ -183,16 +210,25 @@ impl MockBackend {
         format!("0x{v:016x}")
     }
 
+    /// Every address a source line maps to. The loop head (line 6) has two
+    /// (the `i = 0` initialiser and the `i < 100` test), like real code.
+    fn addrs_for_line(line: u32) -> Vec<String> {
+        let first = MAIN_BASE + 4 * u64::from(line);
+        if line == 6 {
+            vec![Self::hex(first), Self::hex(first + 0x40)]
+        } else {
+            vec![Self::hex(first)]
+        }
+    }
+
+    fn out_of_range(message: &str) -> CommandError {
+        CommandError::new(ErrorCode::OutOfRange, message)
+    }
+
     /// Move the cursor and record why we stopped there.
     fn stop_at(&mut self, step: usize, reason: StopReason) -> SessionState {
         self.cursor = step.min(self.last_step());
-        self.stop_reason = if self.cursor == 0 {
-            StopReason::Entry
-        } else if self.exited() {
-            StopReason::Exit
-        } else {
-            reason
-        };
+        self.stop_reason = reason;
         self.session_state()
     }
 
@@ -216,17 +252,15 @@ impl MockBackend {
         }
     }
 
-    /// Record a breakpoint hit at the current cursor (idempotent per step).
-    fn record_hit(&mut self) {
+    /// Count a breakpoint hit at the current cursor and return the id of
+    /// the breakpoint that was hit.
+    fn record_hit(&mut self) -> Option<u32> {
         let line = self.entry().line;
         let step = self.cursor as u64;
-        let Some(bp) = self
+        let bp = self
             .breakpoints
             .iter_mut()
-            .find(|b| b.enabled && b.line == line)
-        else {
-            return;
-        };
+            .find(|b| b.enabled && b.line == line)?;
         bp.hits += 1;
         let id = bp.id;
         if !self
@@ -240,71 +274,87 @@ impl MockBackend {
             });
             self.hits.sort_by_key(|h| h.step);
         }
+        Some(id)
     }
 
     /// Run forward/backward until a breakpoint or the end of the recording.
-    fn do_continue(&mut self, forward: bool) -> Result<SessionState, String> {
+    /// Running out of recording is reported as such, never as a breakpoint.
+    fn do_continue(&mut self, forward: bool) -> Result<SessionState, CommandError> {
         if forward && self.exited() {
-            return Err("the program has exited; use reverse commands or seek".into());
+            return Err(Self::out_of_range(
+                "already at the end of the recording; use reverse commands or seek",
+            ));
+        }
+        if !forward && self.cursor == 0 {
+            return Err(Self::out_of_range("already at the start of the recording"));
         }
         match self.scan_for_breakpoint(forward) {
             Some(step) => {
-                let reason = if forward {
-                    StopReason::Breakpoint
-                } else {
-                    StopReason::Reverse
+                self.cursor = step;
+                self.stop_reason = match self.record_hit() {
+                    Some(breakpoint_id) => StopReason::Breakpoint { breakpoint_id },
+                    None => StopReason::Step,
                 };
-                self.stop_at(step, reason);
-                self.record_hit();
-                // Re-derive: record_hit bumped the breakpoint's hit counter.
                 Ok(self.session_state())
             }
-            None if forward => Ok(self.stop_at(self.last_step(), StopReason::Exit)),
-            None => Ok(self.stop_at(0, StopReason::Entry)),
+            None if forward => Ok(self.stop_at(self.last_step(), StopReason::EndOfRecording)),
+            None => Ok(self.stop_at(0, StopReason::StartOfHistory)),
         }
     }
 
     /// Single step in either direction. In this mock, `step`, `next` and
     /// `stepi` all advance one trace entry: the trace is line-granular and
     /// `main` never calls into code we pretend to have line info for.
-    fn do_step(&mut self, forward: bool) -> Result<SessionState, String> {
+    fn do_step(&mut self, forward: bool) -> Result<SessionState, CommandError> {
         if forward {
             if self.exited() {
-                return Err("the program has exited; use reverse commands or seek".into());
+                return Err(Self::out_of_range(
+                    "already at the end of the recording; use reverse commands or seek",
+                ));
             }
             Ok(self.stop_at(self.cursor + 1, StopReason::Step))
         } else {
             if self.cursor == 0 {
-                return Err("already at the start of the recording".into());
+                return Err(Self::out_of_range("already at the start of the recording"));
             }
-            Ok(self.stop_at(self.cursor - 1, StopReason::Reverse))
+            Ok(self.stop_at(self.cursor - 1, StopReason::Step))
         }
     }
 
     /// `finish`: run to the end of the current function. `main` is the only
-    /// frame with source, so this stops at `return 0;`.
-    fn do_finish(&mut self) -> Result<SessionState, String> {
+    /// frame with source, so this stops at `return 0;`, or at the end of the
+    /// recording when already there.
+    fn do_finish(&mut self) -> Result<SessionState, CommandError> {
         if self.exited() {
-            return Err("the program has exited; use reverse commands or seek".into());
+            return Err(Self::out_of_range(
+                "already at the end of the recording; use reverse commands or seek",
+            ));
         }
         let ret = self.last_step() - 1; // line 11, `return 0;`
-        Ok(self.stop_at(ret, StopReason::Step))
+        if self.cursor < ret {
+            Ok(self.stop_at(ret, StopReason::Step))
+        } else {
+            Ok(self.stop_at(self.last_step(), StopReason::EndOfRecording))
+        }
     }
 
     /// `break` with `file:line` or a function name (`main`).
-    fn do_break(&mut self, arg: Option<String>) -> Result<SessionState, String> {
-        let arg = arg.ok_or("break requires an argument: file:line or function name")?;
-        let line = Self::resolve_break_target(&arg)?;
+    fn do_break(&mut self, target: BreakTarget) -> Result<SessionState, CommandError> {
+        let line = Self::resolve_break_target(&target)?;
         if self.breakpoints.iter().any(|b| b.line == line) {
-            return Err(format!("breakpoint already set at {FILE}:{line}"));
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!("breakpoint already set at {FILE}:{line}"),
+            ));
         }
         let id = self.next_bp_id;
         self.next_bp_id += 1;
         self.breakpoints.push(Breakpoint {
             id,
+            source_id: Some(SOURCE_ID.to_owned()),
             file: FILE.to_owned(),
             line,
-            addr: Self::hex(MAIN_BASE + 4 * u64::from(line)),
+            addrs: Self::addrs_for_line(line),
             enabled: true,
             hits: 0,
         });
@@ -312,50 +362,52 @@ impl MockBackend {
     }
 
     /// Resolve a break target to a line of `loop_counter.c`.
-    fn resolve_break_target(arg: &str) -> Result<u32, String> {
-        if arg == "main" {
-            return Ok(3);
+    fn resolve_break_target(target: &BreakTarget) -> Result<u32, CommandError> {
+        match target {
+            BreakTarget::Function(name) if name == "main" => Ok(3),
+            BreakTarget::Function(name) => Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!("unknown function {name:?}; the mock only knows `main`"),
+            )),
+            BreakTarget::Line { file, line } => {
+                if file.rsplit('/').next() != Some(FILE) {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("no source file named {file:?} in the mock session"),
+                    ));
+                }
+                let max = LOOP_COUNTER_C.lines().count() as u32;
+                if *line == 0 || *line > max {
+                    return Err(Self::out_of_range(&format!(
+                        "line {line} is outside {FILE} (1..={max})"
+                    )));
+                }
+                Ok(*line)
+            }
         }
-        let (file, line) = arg
-            .rsplit_once(':')
-            .ok_or_else(|| format!("unknown function {arg:?}; the mock only knows `main`"))?;
-        if !FILE.ends_with(file.trim_start_matches("./")) && file != FILE {
-            return Err(format!("no source file named {file:?} in the mock session"));
-        }
-        let line: u32 = line
-            .parse()
-            .map_err(|_| format!("invalid line number {line:?}"))?;
-        let max = LOOP_COUNTER_C.lines().count() as u32;
-        if line == 0 || line > max {
-            return Err(format!("line {line} is outside {FILE} (1..={max})"));
-        }
-        Ok(line)
     }
 
-    fn do_delete(&mut self, arg: Option<String>) -> Result<SessionState, String> {
-        let arg = arg.ok_or("delete requires a breakpoint id")?;
-        let id: u32 = arg
-            .parse()
-            .map_err(|_| format!("invalid breakpoint id {arg:?}"))?;
-        let before = self.breakpoints.len();
-        self.breakpoints.retain(|b| b.id != id);
-        if self.breakpoints.len() == before {
-            return Err(format!("no breakpoint with id {id}"));
-        }
+    /// `delete`: remove exactly the breakpoint with this id.
+    fn do_delete(&mut self, id: u32) -> Result<SessionState, CommandError> {
+        let Some(pos) = self.breakpoints.iter().position(|b| b.id == id) else {
+            return Err(CommandError::new(
+                ErrorCode::UnknownBreakpoint,
+                format!("no breakpoint with id {id}"),
+            ));
+        };
+        self.breakpoints.remove(pos);
         Ok(self.session_state())
     }
 
     /// `seek`: jump the cursor to an absolute step (timeline scrub).
-    fn do_seek(&mut self, arg: Option<String>) -> Result<SessionState, String> {
-        let arg = arg.ok_or("seek requires a step number")?;
-        let step: u64 = arg.parse().map_err(|_| format!("invalid step {arg:?}"))?;
-        let target = (step as usize).min(self.last_step());
-        let reason = if target < self.cursor {
-            StopReason::Reverse
-        } else {
-            StopReason::Step
-        };
-        Ok(self.stop_at(target, reason))
+    fn do_seek(&mut self, step: u64) -> Result<SessionState, CommandError> {
+        let last = self.last_step() as u64;
+        if step > last {
+            return Err(Self::out_of_range(&format!(
+                "step {step} is past the end of the recording (0..={last})"
+            )));
+        }
+        Ok(self.stop_at(step as usize, StopReason::Seek))
     }
 
     /// PSTATE NZCV as the loop's `subs`-style compare `i - 100` would leave
@@ -374,26 +426,47 @@ impl MockBackend {
 }
 
 impl DebugBackend for MockBackend {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            backend: BackendKind::Mock,
+            verbs: self.verbs.clone(),
+        }
+    }
+
     fn state(&mut self) -> SessionState {
         self.session_state()
     }
 
-    fn source(&mut self, file: &str) -> Option<SourceFile> {
-        let normalized = file.trim_start_matches("./");
-        if normalized != FILE && !normalized.ends_with(&format!("/{FILE}")) {
-            return None;
+    fn sources(&mut self) -> Vec<SourceEntry> {
+        if self.failure.is_some() {
+            return Vec::new();
         }
-        Some(SourceFile {
+        vec![SourceEntry {
+            id: SOURCE_ID.to_owned(),
+            file: FILE.to_owned(),
+        }]
+    }
+
+    fn source(&mut self, id: &str) -> Result<SourceFile, SourceError> {
+        if self.failure.is_some() || id != SOURCE_ID {
+            return Err(SourceError::NotFound);
+        }
+        Ok(SourceFile {
+            id: SOURCE_ID.to_owned(),
             file: FILE.to_owned(),
             lines: LOOP_COUNTER_C.lines().map(str::to_owned).collect(),
         })
     }
 
     fn stack(&mut self) -> Vec<Frame> {
+        if self.failure.is_some() {
+            return Vec::new();
+        }
         let mut frames = vec![Frame {
             index: 0,
             pc: Self::hex(self.pc_value()),
             function: "main".to_owned(),
+            source_id: Some(SOURCE_ID.to_owned()),
             file: FILE.to_owned(),
             line: self.entry().line,
         }];
@@ -403,6 +476,7 @@ impl DebugBackend for MockBackend {
             index: 1,
             pc: Self::hex(0x0000_ffff_a7b2_84c4),
             function: "__libc_start_call_main".to_owned(),
+            source_id: None,
             file: "libc-start.c".to_owned(),
             line: 74,
         });
@@ -410,6 +484,9 @@ impl DebugBackend for MockBackend {
     }
 
     fn locals(&mut self, frame: usize) -> LocalsResponse {
+        if self.failure.is_some() {
+            return LocalsResponse::default();
+        }
         match frame {
             0 => self.main_locals(),
             1 => Self::libc_frame_vars(),
@@ -418,6 +495,29 @@ impl DebugBackend for MockBackend {
     }
 
     fn registers(&mut self) -> Registers {
+        if self.failure.is_some() {
+            // No process, no registers: all zeroes rather than plausible
+            // looking values.
+            return Registers {
+                gprs: (0..=30)
+                    .map(|n| Gpr {
+                        name: format!("x{n}"),
+                        value: Self::hex64(0),
+                    })
+                    .collect(),
+                sp: Self::hex64(0),
+                pc: Self::hex64(0),
+                pstate: Pstate {
+                    raw: "0x00000000".to_owned(),
+                    flags: PstateFlags {
+                        n: false,
+                        z: false,
+                        c: false,
+                        v: false,
+                    },
+                },
+            };
+        }
         let e = self.entry();
         let counter = e.counter.unwrap_or(0) as u64;
         let i = e.i.unwrap_or(0) as u64;
@@ -455,6 +555,15 @@ impl DebugBackend for MockBackend {
     }
 
     fn timeline(&mut self) -> Timeline {
+        if self.failure.is_some() {
+            return Timeline {
+                recording: false,
+                current_step: 0,
+                total_steps: 0,
+                checkpoints: Vec::new(),
+                hits: Vec::new(),
+            };
+        }
         Timeline {
             recording: true,
             current_step: self.cursor as u64,
@@ -464,17 +573,30 @@ impl DebugBackend for MockBackend {
         }
     }
 
-    fn command(&mut self, cmd: Command) -> Result<SessionState, String> {
-        match cmd.cmd.as_str() {
-            "continue" => self.do_continue(true),
-            "reverse_continue" => self.do_continue(false),
-            "step" | "next" | "stepi" => self.do_step(true),
-            "reverse_step" | "reverse_next" | "reverse_stepi" => self.do_step(false),
-            "finish" => self.do_finish(),
-            "break" => self.do_break(cmd.arg),
-            "delete" => self.do_delete(cmd.arg),
-            "seek" => self.do_seek(cmd.arg),
-            other => Err(format!("unknown command {other:?}")),
+    fn command(&mut self, cmd: Command) -> Result<SessionState, CommandError> {
+        if let Some(message) = &self.failure {
+            return Err(CommandError::new(
+                ErrorCode::SessionFailed,
+                format!("the session failed: {message}"),
+            ));
+        }
+        if !self.verbs.contains(&cmd.verb()) {
+            return Err(CommandError::new(
+                ErrorCode::Unsupported,
+                format!("{} is not supported by this session", cmd.verb().as_str()),
+            ));
+        }
+        match cmd {
+            Command::Continue => self.do_continue(true),
+            Command::ReverseContinue => self.do_continue(false),
+            Command::Step | Command::Next | Command::Stepi => self.do_step(true),
+            Command::ReverseStep | Command::ReverseNext | Command::ReverseStepi => {
+                self.do_step(false)
+            }
+            Command::Finish => self.do_finish(),
+            Command::Break(target) => self.do_break(target),
+            Command::Delete(id) => self.do_delete(id),
+            Command::Seek(step) => self.do_seek(step),
         }
     }
 }
@@ -483,6 +605,17 @@ impl MockBackend {
     /// Session snapshot at the current cursor (the trait's `state` forwards
     /// here).
     fn session_state(&self) -> SessionState {
+        if let Some(message) = &self.failure {
+            return SessionState {
+                status: Status::Failed,
+                exit_code: None,
+                error: Some(message.clone()),
+                pc: String::new(),
+                location: None,
+                stop_reason: None,
+                breakpoints: Vec::new(),
+            };
+        }
         let exited = self.exited();
         SessionState {
             status: if exited {
@@ -491,13 +624,15 @@ impl MockBackend {
                 Status::Stopped
             },
             exit_code: exited.then_some(0),
+            error: None,
             pc: Self::hex(self.pc_value()),
             location: (!exited).then(|| Location {
+                source_id: Some(SOURCE_ID.to_owned()),
                 file: FILE.to_owned(),
                 line: self.entry().line,
                 column: 5,
             }),
-            stop_reason: self.stop_reason,
+            stop_reason: Some(self.stop_reason),
             breakpoints: self.breakpoints.clone(),
         }
     }
@@ -566,74 +701,144 @@ impl MockBackend {
 mod tests {
     use super::*;
 
-    fn cmd(c: &str, arg: Option<&str>) -> Command {
-        Command {
-            cmd: c.to_owned(),
-            arg: arg.map(str::to_owned),
-        }
+    fn brk(line: u32) -> Command {
+        Command::Break(BreakTarget::Line {
+            file: FILE.to_owned(),
+            line,
+        })
+    }
+
+    fn line_of(s: &SessionState) -> u32 {
+        s.location.as_ref().expect("location").line
     }
 
     #[test]
     fn starts_at_entry() {
         let mut b = MockBackend::new();
-        let s = DebugBackend::state(&mut b);
+        let s = b.state();
         assert_eq!(s.status, Status::Stopped);
-        assert_eq!(s.stop_reason, StopReason::Entry);
-        assert_eq!(s.location.unwrap().line, 3);
+        assert_eq!(s.stop_reason, Some(StopReason::Entry));
+        assert_eq!(s.error, None);
+        let loc = s.location.unwrap();
+        assert_eq!(loc.line, 3);
+        assert_eq!(loc.source_id.as_deref(), Some(SOURCE_ID));
+    }
+
+    #[test]
+    fn reports_itself_as_mock_with_every_verb() {
+        let caps = MockBackend::new().capabilities();
+        assert_eq!(caps.backend, BackendKind::Mock);
+        assert_eq!(caps.verbs, Verb::ALL);
     }
 
     #[test]
     fn step_moves_forward_and_reverse_step_returns() {
         let mut b = MockBackend::new();
-        let s1 = b.command(cmd("step", None)).unwrap();
-        assert_eq!(s1.location.as_ref().unwrap().line, 4);
-        let s2 = b.command(cmd("step", None)).unwrap();
-        assert_eq!(s2.location.as_ref().unwrap().line, 6);
-        let s3 = b.command(cmd("reverse_step", None)).unwrap();
-        assert_eq!(s3.location.as_ref().unwrap().line, 4);
-        assert_eq!(s3.stop_reason, StopReason::Reverse);
+        assert_eq!(line_of(&b.command(Command::Step).unwrap()), 4);
+        assert_eq!(line_of(&b.command(Command::Step).unwrap()), 6);
+        let s = b.command(Command::ReverseStep).unwrap();
+        assert_eq!(line_of(&s), 4);
+        assert_eq!(s.stop_reason, Some(StopReason::Step));
+    }
+
+    #[test]
+    fn stepping_past_either_end_is_out_of_range() {
+        let mut b = MockBackend::new();
+        let err = b.command(Command::ReverseStep).unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutOfRange);
+        let err = b.command(Command::ReverseContinue).unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutOfRange);
+        b.command(Command::Continue).unwrap();
+        for cmd in [Command::Step, Command::Continue, Command::Finish] {
+            assert_eq!(b.command(cmd).unwrap_err().code, ErrorCode::OutOfRange);
+        }
     }
 
     #[test]
     fn break_and_continue_hit_the_loop_body() {
         let mut b = MockBackend::new();
-        let s = b.command(cmd("break", Some("loop_counter.c:7"))).unwrap();
+        let s = b.command(brk(7)).unwrap();
         assert_eq!(s.breakpoints.len(), 1);
-        let s = b.command(cmd("continue", None)).unwrap();
-        assert_eq!(s.stop_reason, StopReason::Breakpoint);
-        assert_eq!(s.location.as_ref().unwrap().line, 7);
+        let id = s.breakpoints[0].id;
+        let s = b.command(Command::Continue).unwrap();
+        assert_eq!(
+            s.stop_reason,
+            Some(StopReason::Breakpoint { breakpoint_id: id })
+        );
+        assert_eq!(line_of(&s), 7);
         assert_eq!(s.breakpoints[0].hits, 1);
         // i == 0 at the first hit.
-        let locals = DebugBackend::locals(&mut b, 0);
+        let locals = b.locals(0);
         let i = locals.locals.iter().find(|v| v.name == "i").unwrap();
         assert_eq!(i.value, "0");
         // Second hit: i == 1, and the timeline recorded both hits.
-        let s = b.command(cmd("continue", None)).unwrap();
+        let s = b.command(Command::Continue).unwrap();
         assert_eq!(s.breakpoints[0].hits, 2);
-        assert_eq!(DebugBackend::timeline(&mut b).hits.len(), 2);
+        assert_eq!(b.timeline().hits.len(), 2);
+    }
+
+    #[test]
+    fn a_line_can_resolve_to_several_addresses() {
+        let mut b = MockBackend::new();
+        let s = b.command(brk(6)).unwrap();
+        assert_eq!(s.breakpoints[0].addrs.len(), 2);
+        let s = b.command(brk(7)).unwrap();
+        assert_eq!(s.breakpoints[1].addrs.len(), 1);
     }
 
     #[test]
     fn reverse_continue_returns_to_previous_hit() {
         let mut b = MockBackend::new();
-        b.command(cmd("break", Some("loop_counter.c:7"))).unwrap();
-        b.command(cmd("continue", None)).unwrap();
-        b.command(cmd("continue", None)).unwrap();
-        let fwd = DebugBackend::timeline(&mut b).current_step;
-        let s = b.command(cmd("reverse_continue", None)).unwrap();
-        assert_eq!(s.stop_reason, StopReason::Reverse);
-        assert!(DebugBackend::timeline(&mut b).current_step < fwd);
-        assert_eq!(s.location.unwrap().line, 7);
+        let id = b.command(brk(7)).unwrap().breakpoints[0].id;
+        b.command(Command::Continue).unwrap();
+        b.command(Command::Continue).unwrap();
+        let fwd = b.timeline().current_step;
+        let s = b.command(Command::ReverseContinue).unwrap();
+        assert_eq!(
+            s.stop_reason,
+            Some(StopReason::Breakpoint { breakpoint_id: id })
+        );
+        assert!(b.timeline().current_step < fwd);
+        assert_eq!(line_of(&s), 7);
     }
 
     #[test]
-    fn seek_changes_variables() {
+    fn continue_with_no_hit_is_end_of_recording_not_a_breakpoint() {
+        let mut b = MockBackend::new();
+        let s = b.command(Command::Continue).unwrap();
+        assert_eq!(s.status, Status::Exited);
+        assert_eq!(s.exit_code, Some(0));
+        assert_eq!(s.stop_reason, Some(StopReason::EndOfRecording));
+        assert!(s.location.is_none());
+        assert!(b.timeline().hits.is_empty());
+        // The recording can still be rewound.
+        let s = b.command(Command::ReverseStep).unwrap();
+        assert_eq!(s.status, Status::Stopped);
+        assert_eq!(line_of(&s), 11);
+        // And a reverse continue with no breakpoint reports the other end.
+        let s = b.command(Command::ReverseContinue).unwrap();
+        assert_eq!(s.stop_reason, Some(StopReason::StartOfHistory));
+        assert_eq!(b.timeline().current_step, 0);
+    }
+
+    #[test]
+    fn a_breakpoint_behind_the_cursor_does_not_fake_a_forward_hit() {
+        let mut b = MockBackend::new();
+        b.command(brk(4)).unwrap();
+        b.command(Command::Seek(50)).unwrap();
+        let s = b.command(Command::Continue).unwrap();
+        assert_eq!(s.stop_reason, Some(StopReason::EndOfRecording));
+        assert_eq!(s.breakpoints[0].hits, 0);
+    }
+
+    #[test]
+    fn seek_changes_variables_and_reports_seek() {
         let mut b = MockBackend::new();
         // Step 3 = first loop body stop (i=0); a later seek lands mid-loop.
-        b.command(cmd("seek", Some("3"))).unwrap();
-        let early = DebugBackend::locals(&mut b, 0);
-        b.command(cmd("seek", Some("103"))).unwrap();
-        let late = DebugBackend::locals(&mut b, 0);
+        b.command(Command::Seek(3)).unwrap();
+        let early = b.locals(0);
+        b.command(Command::Seek(103)).unwrap();
+        let late = b.locals(0);
         let counter_of = |l: &LocalsResponse| {
             l.locals
                 .iter()
@@ -643,39 +848,81 @@ mod tests {
                 .clone()
         };
         assert_ne!(counter_of(&early), counter_of(&late));
-        // Seeking backwards reports a reverse stop.
-        let s = b.command(cmd("seek", Some("3"))).unwrap();
-        assert_eq!(s.stop_reason, StopReason::Reverse);
+        let s = b.command(Command::Seek(3)).unwrap();
+        assert_eq!(s.stop_reason, Some(StopReason::Seek));
+        // Past the end is refused and leaves the cursor alone.
+        let total = b.timeline().total_steps;
+        let err = b.command(Command::Seek(total + 1)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutOfRange);
+        assert_eq!(b.timeline().current_step, 3);
+        assert!(b.command(Command::Seek(total)).is_ok());
     }
 
     #[test]
-    fn continue_without_breakpoints_exits_and_is_rewindable() {
+    fn delete_removes_exactly_one_breakpoint_and_continue_skips_it() {
         let mut b = MockBackend::new();
-        let s = b.command(cmd("continue", None)).unwrap();
-        assert_eq!(s.status, Status::Exited);
-        assert_eq!(s.exit_code, Some(0));
-        assert!(s.location.is_none());
-        assert!(b.command(cmd("step", None)).is_err());
-        let s = b.command(cmd("reverse_step", None)).unwrap();
-        assert_eq!(s.status, Status::Stopped);
-        assert_eq!(s.location.unwrap().line, 11);
+        let s = b.command(brk(7)).unwrap();
+        let body = s.breakpoints[0].id;
+        let s = b.command(brk(10)).unwrap();
+        let printf = s.breakpoints[1].id;
+        assert_ne!(body, printf);
+
+        let s = b.command(Command::Delete(body)).unwrap();
+        assert_eq!(s.breakpoints.len(), 1);
+        assert_eq!(s.breakpoints[0].id, printf);
+        // Continue no longer stops in the loop body: it runs to line 10.
+        let s = b.command(Command::Continue).unwrap();
+        assert_eq!(
+            s.stop_reason,
+            Some(StopReason::Breakpoint {
+                breakpoint_id: printf
+            })
+        );
+        assert_eq!(line_of(&s), 10);
+
+        // Deleting something that is not there is an error, not a no-op.
+        for id in [body, 42] {
+            let err = b.command(Command::Delete(id)).unwrap_err();
+            assert_eq!(err.code, ErrorCode::UnknownBreakpoint);
+        }
+        assert_eq!(b.state().breakpoints.len(), 1);
     }
 
     #[test]
-    fn delete_removes_breakpoint() {
+    fn bad_break_targets_get_stable_codes() {
         let mut b = MockBackend::new();
-        let s = b.command(cmd("break", Some("main"))).unwrap();
-        let id = s.breakpoints[0].id;
-        let s = b.command(cmd("delete", Some(&id.to_string()))).unwrap();
-        assert!(s.breakpoints.is_empty());
-        assert!(b.command(cmd("delete", Some("42"))).is_err());
+        let cases = [
+            (
+                Command::Break(BreakTarget::Function("nope".into())),
+                ErrorCode::InvalidArgument,
+            ),
+            (
+                Command::Break(BreakTarget::Line {
+                    file: "other.c".into(),
+                    line: 3,
+                }),
+                ErrorCode::InvalidArgument,
+            ),
+            (brk(999), ErrorCode::OutOfRange),
+        ];
+        for (cmd, code) in cases {
+            assert_eq!(b.command(cmd).unwrap_err().code, code);
+        }
+        assert!(b
+            .command(Command::Break(BreakTarget::Function("main".into())))
+            .is_ok());
+        // Same line twice is refused.
+        assert_eq!(
+            b.command(brk(3)).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
     }
 
     #[test]
     fn registers_track_the_loop() {
         let mut b = MockBackend::new();
-        b.command(cmd("seek", Some("103"))).unwrap();
-        let r = DebugBackend::registers(&mut b);
+        b.command(Command::Seek(103)).unwrap();
+        let r = b.registers();
         assert_eq!(r.gprs.len(), 31);
         assert_eq!(r.gprs[0].name, "x0");
         assert_eq!(r.gprs[30].name, "x30");
@@ -686,20 +933,66 @@ mod tests {
     }
 
     #[test]
-    fn source_is_served_for_the_known_file_only() {
+    fn source_is_served_by_id_only() {
         let mut b = MockBackend::new();
-        let src = DebugBackend::source(&mut b, "loop_counter.c").unwrap();
+        let list = b.sources();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].file, FILE);
+        let src = b.source(&list[0].id).unwrap();
         assert_eq!(src.lines.len(), 12);
         assert!(src.lines[6].contains("counter += i"));
-        assert!(DebugBackend::source(&mut b, "libc-start.c").is_none());
+        for id in ["", FILE, "libc-start.c", "/etc/passwd", "../loop_counter.c"] {
+            assert_eq!(b.source(id), Err(SourceError::NotFound), "{id:?}");
+        }
+        // The libc frame has a name but no readable source.
+        assert_eq!(b.stack()[1].source_id, None);
     }
 
     #[test]
     fn nested_variables_expose_children() {
         let mut b = MockBackend::new();
-        let vars = DebugBackend::locals(&mut b, 1);
+        let vars = b.locals(1);
         let argv = vars.args.iter().find(|v| v.name == "argv").unwrap();
         let children = argv.children.as_ref().unwrap();
         assert_eq!(children[0].name, "argv[0]");
+    }
+
+    #[test]
+    fn a_failed_session_says_so_and_refuses_commands() {
+        let mut b = MockBackend::failed("recording refused: not an AArch64 binary");
+        let s = b.state();
+        assert_eq!(s.status, Status::Failed);
+        assert_eq!(
+            s.error.as_deref(),
+            Some("recording refused: not an AArch64 binary")
+        );
+        assert_eq!(s.stop_reason, None);
+        assert_eq!(s.exit_code, None);
+        assert!(b.stack().is_empty());
+        assert!(b.sources().is_empty());
+        assert_eq!(b.timeline().total_steps, 0);
+        assert!(b
+            .registers()
+            .gprs
+            .iter()
+            .all(|r| r.value == "0x0000000000000000"));
+        assert!(b.locals(0).locals.is_empty());
+        for cmd in [Command::Step, Command::Seek(1), brk(7)] {
+            assert_eq!(b.command(cmd).unwrap_err().code, ErrorCode::SessionFailed);
+        }
+    }
+
+    #[test]
+    fn disabled_verbs_are_not_advertised_and_not_run() {
+        let mut b = MockBackend::new().without_verbs(&[Verb::Finish, Verb::ReverseNext]);
+        let caps = b.capabilities();
+        assert!(!caps.verbs.contains(&Verb::Finish));
+        assert!(!caps.verbs.contains(&Verb::ReverseNext));
+        assert!(caps.verbs.contains(&Verb::Step));
+        assert_eq!(
+            b.command(Command::Finish).unwrap_err().code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(b.timeline().current_step, 0);
     }
 }
