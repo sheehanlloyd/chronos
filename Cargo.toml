@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "tests", "fuzz"]
+members = ["crates/*", "tests", "fuzz", "bench"]
 
 [workspace.dependencies]
 gimli        = "0.31"      # DWARF parsing

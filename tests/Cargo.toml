@@ -8,6 +8,8 @@ description = "Test harness library and integration tests for Chronos"
 [dependencies]
 libc = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

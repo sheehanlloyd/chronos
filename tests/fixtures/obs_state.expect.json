@@ -1,0 +1,807 @@
+{
+  "fixture": "obs_state",
+  "source": "examples/obs_state.c",
+  "semantics": "Values hold when execution arrives at the marked line (or at the symbol's address), before the instruction there runs. Variables are the decimal text of the C value; registers are 64-bit values.",
+  "exit_code": 0,
+  "stdout": "obs_state ok\n",
+  "record_until": "end",
+  "points": [
+    {
+      "name": "start",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "obs_global": "7",
+            "obs_local": "3",
+            "obs_marker": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "heap_ready",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "4096",
+            "node->delta": "-5",
+            "node->id": "1",
+            "obs_global": "7",
+            "obs_local": "3",
+            "obs_marker": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "global_updated",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "4096",
+            "node->delta": "-5",
+            "node->id": "1",
+            "obs_global": "42",
+            "obs_local": "3",
+            "obs_marker": "2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "local_updated",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "4096",
+            "node->delta": "-5",
+            "node->id": "1",
+            "obs_global": "42",
+            "obs_local": "28",
+            "obs_marker": "3"
+          }
+        }
+      ]
+    },
+    {
+      "name": "heap_updated",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "4351",
+            "node->delta": "-7",
+            "node->id": "2",
+            "obs_global": "42",
+            "obs_local": "28",
+            "obs_marker": "4"
+          }
+        }
+      ]
+    },
+    {
+      "name": "loop_body",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "i": "0",
+            "node->acc": "4351",
+            "node->delta": "-7",
+            "node->id": "2",
+            "obs_global": "42",
+            "obs_local": "28",
+            "obs_marker": "5"
+          }
+        },
+        {
+          "hit": 2,
+          "vars": {
+            "i": "1",
+            "node->acc": "1052317866",
+            "node->delta": "-20",
+            "node->id": "10",
+            "obs_global": "9039304369631583586",
+            "obs_local": "1052313515",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 3,
+          "vars": {
+            "i": "2",
+            "node->acc": "1881643916",
+            "node->delta": "-19",
+            "node->id": "11",
+            "obs_global": "2283055167971690555",
+            "obs_local": "829326050",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 4,
+          "vars": {
+            "i": "3",
+            "node->acc": "2467478984",
+            "node->delta": "-18",
+            "node->id": "12",
+            "obs_global": "2813414620800104289",
+            "obs_local": "585835068",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 5,
+          "vars": {
+            "i": "4",
+            "node->acc": "2656007392",
+            "node->delta": "-17",
+            "node->id": "13",
+            "obs_global": "6030084960458496784",
+            "obs_local": "188528408",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 6,
+          "vars": {
+            "i": "5",
+            "node->acc": "2981958262",
+            "node->delta": "-16",
+            "node->id": "14",
+            "obs_global": "3504457008829723092",
+            "obs_local": "325950870",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 7,
+          "vars": {
+            "i": "6",
+            "node->acc": "3015648172",
+            "node->delta": "-15",
+            "node->id": "15",
+            "obs_global": "2512754946461150793",
+            "obs_local": "33689910",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 8,
+          "vars": {
+            "i": "7",
+            "node->acc": "4705778593",
+            "node->delta": "-14",
+            "node->id": "16",
+            "obs_global": "14807428425139575259",
+            "obs_local": "1690130421",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 9,
+          "vars": {
+            "i": "8",
+            "node->acc": "4709271871",
+            "node->delta": "-13",
+            "node->id": "17",
+            "obs_global": "14488138018944544902",
+            "obs_local": "3493278",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 10,
+          "vars": {
+            "i": "9",
+            "node->acc": "5960014073",
+            "node->delta": "-12",
+            "node->id": "18",
+            "obs_global": "10768955911415611798",
+            "obs_local": "1250742202",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 11,
+          "vars": {
+            "i": "10",
+            "node->acc": "7964762344",
+            "node->delta": "-11",
+            "node->id": "19",
+            "obs_global": "8927700963318559079",
+            "obs_local": "2004748271",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 12,
+          "vars": {
+            "i": "11",
+            "node->acc": "9326877497",
+            "node->delta": "-10",
+            "node->id": "20",
+            "obs_global": "5520422832278243365",
+            "obs_local": "1362115153",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 13,
+          "vars": {
+            "i": "12",
+            "node->acc": "10494599066",
+            "node->delta": "-9",
+            "node->id": "21",
+            "obs_global": "2978141654153251212",
+            "obs_local": "1167721569",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 14,
+          "vars": {
+            "i": "13",
+            "node->acc": "12477384738",
+            "node->delta": "-8",
+            "node->id": "22",
+            "obs_global": "7451724809444680104",
+            "obs_local": "1982785672",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 15,
+          "vars": {
+            "i": "14",
+            "node->acc": "13777722574",
+            "node->delta": "-7",
+            "node->id": "23",
+            "obs_global": "8601585215387566741",
+            "obs_local": "1300337836",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 16,
+          "vars": {
+            "i": "15",
+            "node->acc": "13948250808",
+            "node->delta": "-6",
+            "node->id": "24",
+            "obs_global": "10328780212208197439",
+            "obs_local": "170528234",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 17,
+          "vars": {
+            "i": "16",
+            "node->acc": "15189546676",
+            "node->delta": "-5",
+            "node->id": "25",
+            "obs_global": "9776553997146160930",
+            "obs_local": "1241295868",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 18,
+          "vars": {
+            "i": "17",
+            "node->acc": "15271964312",
+            "node->delta": "-4",
+            "node->id": "26",
+            "obs_global": "11108823717019137802",
+            "obs_local": "82417636",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 19,
+          "vars": {
+            "i": "18",
+            "node->acc": "17416065129",
+            "node->delta": "-3",
+            "node->id": "27",
+            "obs_global": "17747538558909260499",
+            "obs_local": "2144100817",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 20,
+          "vars": {
+            "i": "19",
+            "node->acc": "18421423017",
+            "node->delta": "-2",
+            "node->id": "28",
+            "obs_global": "9818363950895680553",
+            "obs_local": "1005357888",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 21,
+          "vars": {
+            "i": "20",
+            "node->acc": "20268382916",
+            "node->delta": "-1",
+            "node->id": "29",
+            "obs_global": "12390995293445405256",
+            "obs_local": "1846959899",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 22,
+          "vars": {
+            "i": "21",
+            "node->acc": "21635145303",
+            "node->delta": "0",
+            "node->id": "30",
+            "obs_global": "9134136532709897916",
+            "obs_local": "1366762387",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 23,
+          "vars": {
+            "i": "22",
+            "node->acc": "22507450626",
+            "node->delta": "1",
+            "node->id": "31",
+            "obs_global": "14200661114298245921",
+            "obs_local": "872305323",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 24,
+          "vars": {
+            "i": "23",
+            "node->acc": "23502885034",
+            "node->delta": "2",
+            "node->id": "32",
+            "obs_global": "1249355762029792227",
+            "obs_local": "995434408",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 25,
+          "vars": {
+            "i": "24",
+            "node->acc": "23891871811",
+            "node->delta": "3",
+            "node->id": "33",
+            "obs_global": "6409977232639407102",
+            "obs_local": "388986777",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 26,
+          "vars": {
+            "i": "25",
+            "node->acc": "24689047006",
+            "node->delta": "4",
+            "node->id": "34",
+            "obs_global": "8167616804239844798",
+            "obs_local": "797175195",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 27,
+          "vars": {
+            "i": "26",
+            "node->acc": "25196044199",
+            "node->delta": "5",
+            "node->id": "35",
+            "obs_global": "7167347241114920063",
+            "obs_local": "506997193",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 28,
+          "vars": {
+            "i": "27",
+            "node->acc": "26057915185",
+            "node->delta": "6",
+            "node->id": "36",
+            "obs_global": "6543278852744489837",
+            "obs_local": "861870986",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 29,
+          "vars": {
+            "i": "28",
+            "node->acc": "27055452037",
+            "node->delta": "7",
+            "node->id": "37",
+            "obs_global": "1176670295050204484",
+            "obs_local": "997536852",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 30,
+          "vars": {
+            "i": "29",
+            "node->acc": "28653576227",
+            "node->delta": "8",
+            "node->id": "38",
+            "obs_global": "14440943582333933840",
+            "obs_local": "1598124190",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 31,
+          "vars": {
+            "i": "30",
+            "node->acc": "29162875951",
+            "node->delta": "9",
+            "node->id": "39",
+            "obs_global": "9382254643824941037",
+            "obs_local": "509299724",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 32,
+          "vars": {
+            "i": "31",
+            "node->acc": "29550074575",
+            "node->delta": "10",
+            "node->id": "40",
+            "obs_global": "1341726469899061191",
+            "obs_local": "387198624",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 33,
+          "vars": {
+            "i": "32",
+            "node->acc": "30368872810",
+            "node->delta": "11",
+            "node->id": "41",
+            "obs_global": "5743182130342565658",
+            "obs_local": "818798235",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 34,
+          "vars": {
+            "i": "33",
+            "node->acc": "32503238638",
+            "node->delta": "12",
+            "node->id": "42",
+            "obs_global": "11525857136817108402",
+            "obs_local": "2134365828",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 35,
+          "vars": {
+            "i": "34",
+            "node->acc": "34362342298",
+            "node->delta": "13",
+            "node->id": "43",
+            "obs_global": "2589844796517121643",
+            "obs_local": "1859103660",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 36,
+          "vars": {
+            "i": "35",
+            "node->acc": "35706860620",
+            "node->delta": "14",
+            "node->id": "44",
+            "obs_global": "9068040147393170929",
+            "obs_local": "1344518322",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 37,
+          "vars": {
+            "i": "36",
+            "node->acc": "36244491825",
+            "node->delta": "15",
+            "node->id": "45",
+            "obs_global": "16163492595966198400",
+            "obs_local": "537631205",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 38,
+          "vars": {
+            "i": "37",
+            "node->acc": "37115619907",
+            "node->delta": "16",
+            "node->id": "46",
+            "obs_global": "2868656726120837284",
+            "obs_local": "871128082",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 39,
+          "vars": {
+            "i": "38",
+            "node->acc": "38900559342",
+            "node->delta": "17",
+            "node->id": "47",
+            "obs_global": "12903023118613702905",
+            "obs_local": "1784939435",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 40,
+          "vars": {
+            "i": "39",
+            "node->acc": "39899616437",
+            "node->delta": "18",
+            "node->id": "48",
+            "obs_global": "11804156817213618923",
+            "obs_local": "999057095",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 41,
+          "vars": {
+            "i": "40",
+            "node->acc": "41546247839",
+            "node->delta": "19",
+            "node->id": "49",
+            "obs_global": "12921951071375372406",
+            "obs_local": "1646631402",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 42,
+          "vars": {
+            "i": "41",
+            "node->acc": "42602511771",
+            "node->delta": "20",
+            "node->id": "50",
+            "obs_global": "13376164221537849062",
+            "obs_local": "1056263932",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 43,
+          "vars": {
+            "i": "42",
+            "node->acc": "43175342981",
+            "node->delta": "21",
+            "node->id": "51",
+            "obs_global": "4153434287798237335",
+            "obs_local": "572831210",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 44,
+          "vars": {
+            "i": "43",
+            "node->acc": "44299583361",
+            "node->delta": "22",
+            "node->id": "52",
+            "obs_global": "14000702169923443637",
+            "obs_local": "1124240380",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 45,
+          "vars": {
+            "i": "44",
+            "node->acc": "45984903440",
+            "node->delta": "23",
+            "node->id": "53",
+            "obs_global": "5684375272797071868",
+            "obs_local": "1685320079",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 46,
+          "vars": {
+            "i": "45",
+            "node->acc": "46542361139",
+            "node->delta": "24",
+            "node->id": "54",
+            "obs_global": "9985503951426135416",
+            "obs_local": "557457699",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 47,
+          "vars": {
+            "i": "46",
+            "node->acc": "48555388398",
+            "node->delta": "25",
+            "node->id": "55",
+            "obs_global": "12505640034723077701",
+            "obs_local": "2013027259",
+            "obs_marker": "6"
+          }
+        },
+        {
+          "hit": 48,
+          "vars": {
+            "i": "47",
+            "node->acc": "50263269582",
+            "node->delta": "26",
+            "node->id": "56",
+            "obs_global": "2621325961344519503",
+            "obs_local": "1707881184",
+            "obs_marker": "6"
+          }
+        }
+      ]
+    },
+    {
+      "name": "loop_done",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "50967660832",
+            "node->delta": "27",
+            "node->id": "57",
+            "obs_global": "10979834743600613394",
+            "obs_local": "704391250",
+            "obs_marker": "6"
+          }
+        }
+      ]
+    },
+    {
+      "name": "overflow_checked",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "50967660832",
+            "node->delta": "27",
+            "node->id": "57",
+            "obs_global": "1756462706745837610",
+            "obs_local": "704391250",
+            "obs_marker": "7"
+          }
+        }
+      ]
+    },
+    {
+      "name": "probe_done",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "50967660832",
+            "node->delta": "27",
+            "node->id": "57",
+            "obs_global": "1756462706745837610",
+            "obs_local": "704391384",
+            "obs_marker": "8"
+          }
+        }
+      ]
+    },
+    {
+      "name": "end",
+      "hits": [
+        {
+          "hit": 1,
+          "vars": {
+            "node->acc": "50967660832",
+            "node->delta": "27",
+            "node->id": "57",
+            "obs_global": "1756462706745837610",
+            "obs_local": "704391384",
+            "obs_marker": "9"
+          }
+        }
+      ]
+    }
+  ],
+  "symbol_points": [
+    {
+      "symbol": "obs_probe_z",
+      "regs": {
+        "x10": 5,
+        "x9": 5
+      },
+      "nzcv": {
+        "n": false,
+        "z": true,
+        "c": true,
+        "v": false
+      }
+    },
+    {
+      "symbol": "obs_probe_n",
+      "regs": {
+        "x10": 5,
+        "x9": 3
+      },
+      "nzcv": {
+        "n": true,
+        "z": false,
+        "c": false,
+        "v": false
+      }
+    },
+    {
+      "symbol": "obs_probe_c",
+      "regs": {
+        "x10": 5,
+        "x9": 7
+      },
+      "nzcv": {
+        "n": false,
+        "z": false,
+        "c": true,
+        "v": false
+      }
+    },
+    {
+      "symbol": "obs_probe_v",
+      "regs": {
+        "x10": 1,
+        "x11": 9223372036854775808,
+        "x9": 9223372036854775807
+      },
+      "nzcv": {
+        "n": true,
+        "z": false,
+        "c": false,
+        "v": true
+      }
+    },
+    {
+      "symbol": "obs_probe_const",
+      "regs": {
+        "x10": 12648430,
+        "x9": 1234605616436508552
+      },
+      "nzcv": {
+        "n": true,
+        "z": false,
+        "c": false,
+        "v": true
+      }
+    }
+  ],
+  "not_observed": [
+    "floating-point and SIMD registers (V0-V31, FPCR, FPSR)",
+    "thread-local storage and system registers (TPIDR_EL0 and others)",
+    "memory outside the named variables (the rest of the stack, heap and data)",
+    "general registers other than those listed per symbol point",
+    "kernel-side state: file descriptor offsets, signal state, memory mappings"
+  ]
+}

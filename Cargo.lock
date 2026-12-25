@@ -213,6 +213,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "chronos-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chronos-tests",
+ "clap",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chronos-cli"
 version = "0.1.0"
 dependencies = [
@@ -263,6 +276,9 @@ dependencies = [
  "anyhow",
  "chronos-tests",
  "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
@@ -311,6 +327,8 @@ name = "chronos-tests"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
