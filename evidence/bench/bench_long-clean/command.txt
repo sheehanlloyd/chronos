@@ -1,7 +1,7 @@
 # Run on the x86_64 host; the benchmark itself executes inside the emulated AArch64 guest.
 # Guest: QEMU virt, CPU model max (software emulation, TCG, no KVM), 4 cores, 6 GB, Ubuntu 24.04, kernel 6.8.0-155-generic.
 # These timings are those of an emulator, not of ARM64 hardware.
-REPO=/home/user/wt/track-b VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chronos-bench \
+REPO=/home/user/wt/engine VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chronos-bench \
   --fixture long --iterations 2 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 \
   --out-dir evidence/bench/bench_long-clean \
   --environment "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
@@ -10,11 +10,11 @@ REPO=/home/user/wt/track-b VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chr
 #   cargo run --release -p chronos-bench -- --fixture long --iterations 2 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 --out-dir evidence/bench/bench_long-clean --environment "<what the machine is>"
 
 # Reduced from the defaults (5 iterations, 64 seeks, 32 reverse-continues) because one recording of
-# this fixture takes about seven minutes under emulation. The fixture itself was not shortened.
+# this fixture takes about eight minutes under emulation. The fixture itself was not shortened.
 # --checkpoint-interval 512: with the engine's default of 64 the checkpoint cap (1024) is reached
 # after 65,536 steps, and this recording is 327,727 steps long.
 
-# Guest load: before 04:41 load average about 0.9; after  04:57:10 up 3:03, load average: 1.04, 1.07, 1.08.
-# VM_LOCK=1 held the guest lock. One process listing (ps) was taken in the guest about five minutes
-# into the run, during the first recording. The guest is shared with one other user, whose unlocked
-# runs are not excluded by the lock. Whole run: 15 min 13 s wall.
+# Guest load: before 07:25:17 load average 0.82, 1.20, 1.43; after 07:42:19 load average 0.88, 0.96, 1.13.
+# VM_LOCK=1 held the guest lock; nothing else was running in the guest. Whole run: 17 min 2 s wall.
+# summary.json says the working tree had uncommitted changes: those were the result files of the
+# benchmark runs before this one, written under evidence/bench/. The code was as committed.
