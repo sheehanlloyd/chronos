@@ -3,14 +3,20 @@ name = "chronos-fuzz"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Seeded C-program generator fuzzing Chronos's nondeterminism handling (SPEC §6)"
+description = "Seeded C-program generators for Chronos: a compile/run smoke lane and a replay lane"
+build = "build.rs"
 
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 chronos-tests = { path = "../tests" }
 
 [[bin]]
 name = "chronos-fuzz"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = { workspace = true }
