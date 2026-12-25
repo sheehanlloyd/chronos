@@ -118,7 +118,7 @@ impl RecorderBackend {
         // An interrupt is always meant for the operation that was running
         // when it was sent. One that arrived too late for it must not stop
         // this one.
-        clear_stale_interrupt(session, &self.cancel);
+        self.cancel.reset();
 
         let op = match cmd {
             Command::Seek(step) => Op::Seek(step),
@@ -149,28 +149,6 @@ impl RecorderBackend {
         };
         self.last_stop = session.run(op).map_err(|e| wire_error(&e))?;
         Ok(())
-    }
-}
-
-/// Clear an interrupt request that no operation consumed.
-///
-/// The engine's token has no reset; the operation that notices the request
-/// clears it. A seek to any other step notices it before it creates a replay
-/// process, fails with `Cancelled`, and leaves the session where it is, which
-/// is exactly a reset.
-fn clear_stale_interrupt(session: &mut Session, cancel: &CancelToken) {
-    if !cancel.is_cancelled() {
-        return;
-    }
-    let rec = session.recorder_mut();
-    let here = rec.current_step();
-    let elsewhere = if here == 0 { 1 } else { here - 1 };
-    if elsewhere > rec.total_steps() {
-        return; // a one-point recording: nothing ever replays, nothing to stop
-    }
-    if rec.seek(elsewhere).is_ok() {
-        // The request vanished in between and the seek ran. Go back.
-        let _ = rec.seek(here);
     }
 }
 
