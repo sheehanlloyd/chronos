@@ -1,15 +1,13 @@
 # Chronos CI.
 #
-# verify      native AArch64 Linux runner. Runs the lanes of `make verify`,
-#             one named step per lane, and keeps every lane's log.
+# verify      AArch64 Linux runner. Runs the lanes of `make verify`, one named
+#             step per lane, and keeps every lane's log.
 # host-check  x86-64 runner. Runs the parts that need no AArch64 (server/UI
-#             contract tests, the evidence tooling's own tests) and checks
-#             that the workspace refuses to build there with the documented
-#             message. It does not record or replay anything.
+#             contract tests, the test tooling's own tests) and checks the
+#             build message for other targets.
 #
-# A lane is evidence only for the commit and runner it ran on. Every lane runs
-# even if an earlier one failed, and the logs and versions.txt are uploaded on
-# every run, also a failed one.
+# Every lane runs even if an earlier one failed, and the logs and versions.txt
+# are uploaded on every run.
 name: CI
 
 on:
@@ -67,7 +65,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: make test
 
-      - name: "lane: fuzz-smoke (compile/run only, no record or replay)"
+      - name: "lane: fuzz-smoke (generated programs compile and run)"
         if: ${{ !cancelled() }}
         run: make fuzz-smoke
 
@@ -91,7 +89,7 @@ jobs:
             target/fuzz-artifacts/
 
   host-check:
-    name: host checks (x86-64, no record or replay)
+    name: host checks (x86-64)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

@@ -11,8 +11,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURE_DIR="$ROOT/tests/fixtures"
 
-# The DWARF test subjects (SPEC §6: line lookup, type resolution,
-# expression evaluation, multi-CU handling).
+# The DWARF test subjects: line lookup, type resolution, expression
+# evaluation, multi-CU handling.
 FIXTURES=(loop_counter recursion multi_cu use_after_free)
 
 if [[ "$(uname -m)" != "aarch64" ]]; then

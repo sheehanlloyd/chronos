@@ -1,15 +1,13 @@
 # Chronos build and verification.
 #
-# `make verify` is the one command for a native AArch64 Linux machine. It is a
-# fixed list of named lanes (VERIFY_LANES below); each lane is its own target,
-# so a lane can be run alone, and CI runs them as separate steps.
+# `make verify` runs every check on an AArch64 Linux machine. It is a fixed
+# list of named lanes (VERIFY_LANES below); each lane is its own target, so a
+# lane can be run alone, and CI runs them as separate steps.
 #
 # Every lane writes its full output to $(EVIDENCE_DIR)/<lane>.log as well as to
-# the terminal. Nothing here records a result anywhere else: a lane passed only
-# if you (or CI) ran it and it exited 0.
+# the terminal.
 #
-# On a machine that is not AArch64 Linux the workspace does not build. Use
-# `make host-check` there; see docs/REPRODUCE.md.
+# On other Linux hosts use `make host-check`; see docs/REPRODUCE.md.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -ec
@@ -29,9 +27,9 @@ DURATION ?= 60
 FUZZ  := $(CARGO) run $(LOCKED) -p chronos-fuzz --
 BENCH := $(CARGO) run $(LOCKED) --release -p chronos-bench --
 
-# Generated programs are compiled and run. Does NOT record or replay.
+# Generated programs are compiled and run.
 SMOKE_CMD   := $(FUZZ) --lane smoke --duration $(DURATION)
-# The curated seed list through the real recorder: record, observe, verify.
+# The curated seed list through the recorder: record, observe, verify.
 CURATED_CMD := $(FUZZ) --lane replay --curated
 # Deliberately broken runs. Each mode passes only if the defect is caught.
 KNOWN_BAD_SEEDS ?= 1,2,3
@@ -77,11 +75,10 @@ test: examples | $(EVIDENCE_DIR)
 	$(CARGO) test $(LOCKED) --workspace 2>&1 | tee $(EVIDENCE_DIR)/test.log
 
 # Compile/run smoke lane. Checks the program generator and the C toolchain.
-# It does not exercise record or replay and is not evidence about either.
 fuzz-smoke: | $(EVIDENCE_DIR)
 	$(SMOKE_CMD) 2>&1 | tee $(EVIDENCE_DIR)/fuzz-smoke.log
 
-# Generated-program replay lane, curated seeds, through the real recorder.
+# Generated-program replay lane, curated seeds, through the recorder.
 replay-curated: | $(EVIDENCE_DIR)
 	$(CURATED_CMD) 2>&1 | tee $(EVIDENCE_DIR)/replay-curated.log
 
@@ -101,11 +98,11 @@ verify: $(VERIFY_LANES)
 print-verify-lanes:
 	@echo $(VERIFY_LANES)
 
-# Old name of the smoke lane.
+# Alias for the smoke lane.
 fuzz: fuzz-smoke
 
-# ---- not required: diagnostics and measurement ------------------------------
-# Broader seed range through the replay lane. Slow; a diagnostic, not a gate.
+# ---- diagnostics and measurement --------------------------------------------
+# Broader seed range through the replay lane. Slow.
 stress: | $(EVIDENCE_DIR)
 	$(STRESS_CMD) 2>&1 | tee $(EVIDENCE_DIR)/stress.log
 
@@ -115,9 +112,8 @@ bench: examples | $(EVIDENCE_DIR)
 
 # ---- any Linux host (x86-64 included) ---------------------------------------
 # What can be checked without AArch64: the server and UI contract tests, the
-# evidence tooling's own tests, a syntax check of the UI script, and that the
-# workspace refuses to build for an unsupported target with the documented
-# message. This says nothing about recording or replay.
+# test tooling's own tests, a syntax check of the UI script, and the build
+# message for other targets.
 host-check: | $(EVIDENCE_DIR)
 	bash scripts/versions.sh | tee $(EVIDENCE_DIR)/versions.txt
 	$(CARGO) fmt --check 2>&1 | tee $(EVIDENCE_DIR)/fmt.log
