@@ -1,5 +1,46 @@
 # Chronos — design specification (AArch64 Linux)
 
+> **This is the original design document, kept as design history.** It was
+> written before the code and describes what was planned, not what shipped.
+> It is not maintained and nothing below this box has been corrected. For
+> current behaviour read [README.md](README.md),
+> [docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md),
+> [docs/UI_API.md](docs/UI_API.md), [docs/REPLAY.md](docs/REPLAY.md) and
+> [docs/STATUS.md](docs/STATUS.md). Where this document and those disagree,
+> those are right.
+
+## Where shipping behaviour differs from this document
+
+| Section | This document says | What ships | Current doc |
+|---|---|---|---|
+| §1, §2 | Kernel 5.10+ | Developed and tested on kernel 6.8 only; older kernels untested | [docs/REPRODUCE.md](docs/REPRODUCE.md) |
+| §1 | Static or dynamic targets | Only dynamically linked fixtures are tested | [docs/ENGINE_CONTRACT.md §6](docs/ENGINE_CONTRACT.md#6-supported-targets) |
+| §1, §6.3 | Reverse execution by logging the result of every system call and nullifying calls on replay | System-call results are not recorded. Replay re-executes every system call, side effects included. `NT_ARM_SYSTEM_CALL` cancellation exists as a primitive and is unused | [docs/REPLAY.md](docs/REPLAY.md) |
+| §2 | Stable Rust; `memmap2`, `nix` | Rust pinned to 1.97.0; the ELF is read into a buffer, ptrace goes through `libc` | `rust-toolchain.toml`, [docs/DESIGN_NOTES.md](docs/DESIGN_NOTES.md) |
+| §5 M0 | Build guard on `target_arch` | Guard on architecture and OS (macOS on Apple Silicon is rejected too) | `crates/chronos-arch/src/lib.rs` |
+| §5 M1 | Threads "rejected at launch" | Thread or process creation is rejected when it happens: recording stops with an unsupported-event error | [docs/ENGINE_CONTRACT.md §6](docs/ENGINE_CONTRACT.md#6-supported-targets) |
+| §6.1 | Execution point = (checkpoint id, steps since checkpoint) | One global step number | [docs/ENGINE_CONTRACT.md §1](docs/ENGINE_CONTRACT.md#1-execution-points) |
+| §6.2 | `clone` with `SIGCHLD`; prefer an existing `SVC` in libc; checkpoints thinned with exponential spacing; file offsets restored with injected `lseek` | `clone` with `CLONE_PARENT` and exit signal 0, `SVC` patched at PC; a checkpoint every 64 steps up to a cap of 1024, none after that; file offsets are not restored | [docs/REPLAY.md](docs/REPLAY.md), [docs/ENGINE_CONTRACT.md §7](docs/ENGINE_CONTRACT.md#7-budgets-and-limits) |
+| §6.3 | Output to stdout/stderr suppressed during replay | Not suppressed; output is written again when a replay passes the write | [docs/REPLAY.md](docs/REPLAY.md) |
+| §6.4 table | Syscall results and kernel-written memory recorded and replayed | Not recorded | [docs/REPLAY.md](docs/REPLAY.md) |
+| §6.4 | `MRS` timer reads patched with `BRK` after a static scan | Detected by decoding each instruction while single-stepping; value injected after the step | [docs/REPLAY.md](docs/REPLAY.md) |
+| §6.4 | vDSO entry points patched with `BRK` | Not implemented. Targets importing a listed clock function are refused (the fallback this document allows) | [docs/STATUS.md](docs/STATUS.md) |
+| §6.4 | Asynchronous signals recorded and re-delivered | Not implemented. Any signal delivery in the recorded region stops the recording | [docs/STATUS.md](docs/STATUS.md) |
+| §6.4 | `MAP_SHARED` detected and rejected | Not detected | [docs/STATUS.md](docs/STATUS.md) |
+| §6.4 | File offsets recorded and restored | Not implemented. Targets importing a listed input function are refused | [docs/STATUS.md](docs/STATUS.md) |
+| §6.5 | Reverse-continue replays from a checkpoint to find breakpoint hits; breakpoints are patched instructions | Hits are found in the recorded PC of every step, then one seek; nothing is patched in a recording | [docs/ENGINE_CONTRACT.md §5](docs/ENGINE_CONTRACT.md#5-breakpoints) |
+| §6.5 acceptance | `file_io` and `clock_reader` replay | Both are refused; the tests check the refusal | [docs/STATUS.md](docs/STATUS.md) |
+| §5 M7 | Demo on `use_after_free` from a release binary | The documented session uses `loop_counter`; the UI needs the tokenized URL the launcher prints | [README.md](README.md), [docs/UI_API.md](docs/UI_API.md) |
+| §6 "Replay-fidelity harness" | Registers plus a hash of writable memory, compared at checkpoints and syscall boundaries; "the headline artifact" | Registers only (x0–x30, SP, PC, NZCV), compared at the target of every move and, under `verify`, at every recorded point. Memory is not compared | [docs/ENGINE_CONTRACT.md §2, §8](docs/ENGINE_CONTRACT.md#8-verification) |
+| §6 "Fuzzing harness" | One fuzzer running generated programs through the replay check | Two lanes: a compile/run smoke lane that does not replay, and a replay lane over a narrow class of generated programs | [docs/EVIDENCE.md](docs/EVIDENCE.md) |
+| §6 | `make verify` = fmt, clippy, tests, replay fidelity, 60 s fuzz | Named lanes; see the README | [README.md](README.md#verifying) |
+| §0, §8, §9 | "Every README claim must be backed by a test"; the verification checklist | An aim of the design, not a statement about the result. What has actually been run is listed in the evidence page | [docs/EVIDENCE.md](docs/EVIDENCE.md) |
+| §7 | No function over ~60 lines; unsafe nowhere outside `chronos-ptrace` | Not enforced or checked. Among the debugger crates unsafe is confined to `chronos-ptrace`; test support and the benchmark harness also use it | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+
+The original text follows unchanged.
+
+---
+
 Chronos is a source-level reverse-execution debugger for AArch64 Linux, written
 in Rust. This document is the design specification the implementation follows.
 

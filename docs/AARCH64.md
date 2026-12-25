@@ -1,11 +1,14 @@
 # AArch64 architecture notes
 
-Everything here was verified empirically on the target machine (Linux `aarch64`,
-kernel 6.8, glibc, gcc) — by running `ptrace` against a live child (see
-`docs/SPIKES.md`) or by assembling instructions and reading the encoding back with
-`objdump`. Where the machine disagreed with an assumption, the machine wins and the
-discrepancy is recorded. This document is the architecture reference a reader can
-learn the AArch64-specific parts of the project from.
+The facts here were checked during the original development on one machine
+(Linux `aarch64`, kernel 6.8, glibc, gcc) — by running `ptrace` against a live child
+(the spikes in `docs/SPIKES.md`) or by assembling instructions and reading the
+encoding back with `objdump`. Where the machine disagreed with an assumption, the
+machine wins and the discrepancy is recorded. The spikes were one-off experiments
+and are not part of the test suite; the facts the code depends on (register layout
+size, instruction encodings, breakpoint PC, step-over) are also covered by unit and
+integration tests, whose runs are listed in `docs/EVIDENCE.md`. Other kernels have
+not been tried.
 
 ## Register model and `NT_PRSTATUS`
 
@@ -92,9 +95,10 @@ stop — the kernel has already latched the number by then. It is done with
 single `int`; writing `-1` cancels the syscall. Spike 4 confirmed a cancelled
 `write(1, "HELLO!", 6)` produced no output, and that at the exit stop the kernel left
 `x0` at the original first argument (not `-ENOSYS`) — either way Chronos overwrites
-`x0` with the intended return. This is the mechanism a nullifying replay would use;
-Chronos's replay re-executes deterministic syscalls instead (see `docs/REPLAY.md`),
-but the primitive is present and proven.
+`x0` with the intended return. This is the mechanism a nullifying replay would use.
+Chronos's replay does not use it: it re-executes every system call, side effects
+included (see `docs/REPLAY.md`). The primitive (`Tracee::cancel_syscall`) is present
+and unused by the engine.
 
 ## Checkpoints: there is no `fork`, only `clone`
 
@@ -102,11 +106,13 @@ AArch64 has no `fork` syscall. Chronos snapshots the target by injecting a `clon
 into it: save registers and the instruction word at PC, patch `SVC #0`
 (`0xD4000001`), set `x8 = 220` (`SYS_clone`), single-step, read the child pid from
 `x0`, restore. Spike 5 confirmed the child is a usable copy-on-write snapshot that
-`PTRACE_O_TRACECLONE`/`TRACEFORK` auto-attaches and leaves stopped. Two subtleties
+`PTRACE_O_TRACECLONE`/`TRACEFORK` auto-attaches and leaves stopped. Three things
 learned while building (see `docs/REPLAY.md`): the child must have its registers and
 instruction word restored to the pre-injection snapshot (it otherwise starts at the
-`clone` return with the injection's registers), and the clone should use exit-signal
-0 so reaping replay children does not `SIGCHLD`-storm the checkpoint.
+`clone` return with the injection's registers); the clone uses exit signal 0 so that
+reaping replay processes does not send `SIGCHLD` to a checkpoint; and it uses
+`CLONE_PARENT` so that every checkpoint is a direct child of the debugger, which can
+then reap it completely.
 
 ## Generic-timer reads (`MRS`) — verified encodings
 
@@ -157,8 +163,11 @@ tolerates it.
 The AArch64 vDSO exports `__kernel_clock_gettime` and friends, which run entirely in
 userspace and internally read `cntvct_el0`. Spike 7 confirmed the vDSO page can be
 patched with a `BRK` and that glibc's `clock_gettime` really does enter the patched
-symbol (so it traps under `ptrace`). Chronos does not need to patch it, though:
-because recording single-steps, it steps *into* the vDSO and catches the internal
-`MRS` read by the same generic-timer mechanism used for direct reads. This is the
-item the protocol flagged as most likely to be intractable; it turned out to be
-tractable and then unnecessary.
+symbol (so it traps under `ptrace`). Chronos does not implement that patching, and
+vDSO clock calls are **not supported**: a target that imports `clock_gettime`,
+`gettimeofday`, `time` or a related function is refused before it is started.
+Single-stepping into the vDSO does catch its `MRS` read, but the vDSO also loads
+values from the kernel's timekeeping page, which change over real time and are not
+recorded, so injecting the counter alone would not reproduce the result. An earlier
+version of this page said the single-step mechanism made vDSO handling unnecessary;
+that was wrong.

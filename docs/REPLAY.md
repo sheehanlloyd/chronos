@@ -1,175 +1,199 @@
-# Record and replay: the determinism argument
+# Record and replay
 
-Chronos gives the user reverse execution — stepping and running *backwards* through
-a program's history. This document explains how, why the replay is faithful, and
-exactly where the faithfulness ends.
+How Chronos records a run and gets back to an earlier point of it, what is
+compared when it does, and where that stops. This is the explanation; the
+precise rules are in [ENGINE_CONTRACT.md](ENGINE_CONTRACT.md), and what has
+been run to check them is in [EVIDENCE.md](EVIDENCE.md). Where this page and
+the contract disagree, the contract and the code are right and this page has a
+bug.
+
+## Words used here
+
+- **Observation**: the registers read from a process at one step: x0–x30,
+  SP, PC and the NZCV flags. The first run's observation of every step is
+  kept (in full while it fits a memory budget, see below).
+- **Digest**: a 64-bit hash of one observation. It is a storage shortcut for
+  long recordings, not a wider check: it covers the same registers and
+  nothing else.
+- **Register evidence at checked points**: an observation of the replayed
+  process equals the first run's at a step where the engine compared them.
+- **Full replay equivalence**: the replayed process is the same as the
+  original in every respect. Chronos does not establish this and no test
+  claims it.
 
 ## Execution points
 
-An **execution point** is the number of instructions single-stepped since the start
-of the recording (`chronos_record::ExecutionPoint`, a `u64`). This is equivalent to
-the `(checkpoint_id, steps_since_checkpoint)` pair the SPEC describes — a global
-step ordinal is that pair flattened — and it is totally ordered, which is all the
-reverse operations need. Reconstructing point `S` costs replay time proportional to
-the distance from the nearest preceding checkpoint, which at this scale is the right
-tradeoff. A production system would use `perf_event_open` hardware instruction
-counters (`PERF_COUNT_HW_INSTRUCTIONS`, available on AArch64) to avoid single-stepping;
-Chronos counts by single-stepping because it is exact, simple to reason about, and —
-importantly — the same single-stepping is what lets it observe every generic-timer
-read for free (below). The cost is honest: recording is O(instructions), which is
-why recording is bounded (see *Bounded recording*).
+A recording is a sequence of points numbered from 0. Step 0 is the target
+stopped at the breakpoint the engine places in `main`. Step N is the state
+after N instructions have completed, where one instruction is one hardware
+single-step. A system-call instruction is one step; the kernel runs the call
+inside it. The step number is the only clock: it is totally ordered, and it is
+what `seek`, the reverse commands and the timeline in the web UI use.
+
+Recording single-steps every instruction, so it is slow and bounded:
+
+| Limit (default) | What happens at the limit |
+|---|---|
+| Checkpoint every 64 instructions | — |
+| At most 1024 checkpoints | No more are taken; with the default interval that is after about 65,500 instructions. Seeks further on replay from the last checkpoint and their cost grows with the distance. |
+| At most 5,000,000 instructions | Recording fails with `StepBudgetExceeded`. There is no session. |
+| 64 MiB of full observations (about 240,000 steps) | Later steps keep only the digest; comparisons there are by digest. |
+
+`chronos replay` and `chronos ui` use these defaults and have no options to
+change them. By default they record from `main` to the last line of `main`
+(`--stop file.c:line` picks another line, `--to-exit` records until the
+process exits). What the loader and libc start-up did before `main` is not
+recorded; it is simply part of the first checkpoint.
 
 ## Checkpoints by clone injection
 
-Chronos cannot fork another process from outside the target, so it injects a `clone`
-into the target itself (there is no `fork` syscall on AArch64). The sequence, proven
-in spike 5 and implemented in `chronos_ptrace::Tracee::checkpoint`:
+A debugger cannot fork another process from outside, and AArch64 has no
+`fork` system call, so Chronos makes the target clone itself
+(`chronos_ptrace::Tracee::checkpoint`):
 
-1. Save the full register set and the 4-byte instruction word at PC.
-2. Patch `SVC #0` at PC (via the cache-coherent code-write path).
-3. Set `x8 = 220` (`SYS_clone`), exit-signal `0`, null stack (so the child shares
-   the parent's SP under copy-on-write).
-4. `PTRACE_SINGLESTEP`, wait, capture the child pid from the `PTRACE_EVENT_CLONE`.
-5. Restore the parent's registers and instruction word — **and the child's**, so the
-   child is an exact snapshot at the same execution point, not a process sitting at
-   the `clone` return.
+1. Save the registers and the 4-byte instruction at PC.
+2. Write `SVC #0` at PC, through the ptrace code-write path.
+3. Set `x8 = 220` (`clone`) with the `CLONE_PARENT` flag, exit signal 0 and
+   a null stack, so the clone is a direct child of the debugger and shares
+   the target's stack pointer under copy-on-write.
+4. Single-step once and take the new process from the ptrace clone event.
+5. Put the saved registers and instruction back in both processes.
 
-The child is a copy-on-write snapshot, attached and left stopped: a checkpoint.
-Checkpoints are cheap in memory (COW) but are real processes, so Chronos caps their
-count and reaps them when the `Recorder` is dropped (a leak test asserts none
-survive).
+The clone stays stopped: that is a checkpoint. It is a real process, so every
+checkpoint, replay candidate and live target is owned by a handle that kills
+and reaps it; `a3_lifecycle.rs` checks that failed, cancelled and repeated
+seeks leave nothing behind.
 
-Two bugs found here are worth recording because they are the difference between
-"reverse execution works" and "reverse execution silently produces garbage":
+What a checkpoint holds, and what it only shares, is the table in
+[ENGINE_CONTRACT.md §2](ENGINE_CONTRACT.md#2-state-what-a-checkpoint-holds-and-what-is-observed).
+In short: private memory and the general registers are a snapshot; open file
+descriptions (file offsets) and shared mappings are shared with the process
+it was cloned from; the pid differs; nothing outside the process is captured.
 
-- **Child register restore.** Before the fix, a re-forked checkpoint inherited the
-  clone-time registers (`x8 = 220`, PC past the `SVC`) and the patched `SVC` in
-  memory; replaying from it produced nonsense (a "counter" that jumped around).
-  After restoring the child's registers and instruction word to the snapshot, the
-  counter reverses *exactly*: 4950, 4851 (−99), 4753 (−98), 4656 (−97)…
-- **`SIGCHLD` storm.** With `clone(SIGCHLD)`, every short-lived replay process
-  reaped during reverse execution sent `SIGCHLD` to its parent checkpoint, and a
-  pending `SIGCHLD` interrupted the next injection's single-step ("clone produced no
-  child"). Using exit-signal 0 (which the kernel reports as `PTRACE_EVENT_CLONE`,
-  handled identically) removes the signal entirely.
+## Getting to a point
 
-## Why replay is faithful — and the key design choice
+Every move (seek, the step commands in both directions, continue in both
+directions) ends in the same operation: clone the nearest checkpoint at or
+before the target step, single-step the clone forward to the target, compare,
+and only then make it the session's live process. The checkpoint itself is
+left untouched for the next move.
 
-Restoring a checkpoint means re-forking it (so the checkpoint is preserved for
-reuse), making the copy the live target, and single-stepping forward to the target
-execution point. **Because checkpoints are real forked processes, replaying forward
-re-executes the program's instructions and syscalls for real.** This is the load-
-bearing consequence of choosing clone-injection checkpoints over memory snapshots:
-deterministic syscalls (`brk`, `mmap` with ASLR disabled) reproduce their effects by
-simply running again, so Chronos does **not** need to record-and-nullify them. That
-is a real simplification relative to the rr-style "nullify every syscall and inject
-its recorded result" design, and it is only available because the checkpoint is a
-live process rather than a memory image.
+The line-level commands and continue first decide where to go using the PC and
+stack pointer recorded for every step of the first run, then make one such
+seek. A breakpoint is a set of addresses compared with those recorded PCs; no
+instruction in the target is patched for it. A hit at step S means the PC at
+point S is the breakpoint's address, that is, the line is about to run.
 
-The nondeterminism that re-execution does *not* reproduce is confined to a small set
-of sources, handled as follows.
+## What replay re-executes, and what it injects
 
-## Nondeterminism sources
+Replaying from a checkpoint runs the program's instructions and system calls
+again, for real. Chronos does not record system-call results and does not
+suppress system calls during replay. Consequences:
 
-| Source | Handling | Status |
-|---|---|---|
-| Instruction stream / arithmetic | Re-executed deterministically from the checkpoint | working |
-| Deterministic syscalls (`brk`, `mmap`) | Re-executed; identical given disabled ASLR + identical order | working |
-| Direct counter reads (`MRS cntvct/cntpct/cntfrq`) | Detected by decoding while single-stepping; recorded value re-injected into the destination register at the same execution point | working |
-| vDSO clock calls (`clock_gettime`, …) | The vDSO reads the kernel `vvar` timekeeping page via ordinary loads (not `MRS`), which single-stepping cannot intercept — so replay would diverge. **Detected by import scan and refused at record start** (never mis-recorded). | unsupported — refused |
-| ASLR | Disabled via `personality(ADDR_NO_RANDOMIZE)` | working |
-| Threads | Detected via `PTRACE_O_TRACECLONE`; a clone/fork event from the target during `resume` is rejected with a clear error | working (detection + reject) |
-| File offsets / external input across a checkpoint fork | A checkpoint fork shares open file offsets with the parent; file reads / `getrandom` / sockets would replay differently. **Detected by import scan (`fgets`, `read`, `getrandom`, …) and refused at record start.** (fd-offset restore primitives — `read_fd_offset`, injected `lseek` — exist but are not wired into the replay loop.) | unsupported — refused |
-| Asynchronous signals | Not handled | not implemented |
-| Shared memory / `MAP_SHARED` | Not detected | not implemented |
+- A system call that gives the same result when run again in the clone
+  (for example `brk` or an anonymous `mmap` with address-space randomisation
+  switched off) reproduces without any help.
+- **Side effects happen again.** A `write` to standard output is written
+  again each time a replay passes it. With `chronos replay --to-exit` on
+  `examples/build/loop_counter`, seeking across the final `printf` prints
+  `counter = 4950` a second time.
+- A system call whose result depends on something outside the process's
+  private memory (a file offset, the clock, the pid, a socket) can return
+  something different. Nothing detects that directly; it is noticed only if
+  the difference reaches a register at a step the engine checks.
 
-### Generic-timer reads, concretely
+The one thing recorded and injected is a read of the generic timer by an
+`mrs` instruction (`CNTVCT_EL0`, `CNTPCT_EL0`, `CNTFRQ_EL0`). The recorder
+decodes each instruction before stepping it; when it is such a read, the value
+that landed in the destination register is kept with the step number, and on
+replay the same value is written into that register after the same step.
+`m6_reverse.rs::counter_read_replays_identical_timer_value` checks this on
+`examples/counter_read.c`.
 
-`CNTVCT_EL0` cannot be trapped per-process from userspace on AArch64. A design that
-did not single-step would statically scan the code and patch each `MRS` with a `BRK`
-(Chronos ships that scanner, `chronos_record::mrs::scan`, and unit-tests it). But
-because Chronos single-steps during both record and replay, it does not need to
-patch: at record time it recognises the instruction by decoding it and records the
-value the hardware produced (indexed by execution point); at replay time it
-re-injects that value into the destination register right after the step.
-`counter_read` validates this direct path: the replayed value equals the recorded
-one exactly (a live re-read would differ by the elapsed cycles).
+## What is compared
 
-This handles **direct** `MRS` reads only. It does **not** handle the vDSO clock path
-(`clock_gettime` and friends): the vDSO reads `cntvct` *and* the kernel's `vvar`
-timekeeping page (`cycle_last`, `mult`, `shift`, wall time) via ordinary loads, and
-those loads change over real time and are not `MRS` instructions, so single-stepping
-cannot intercept them. A recording of such a program diverges on replay, so Chronos
-refuses to record it (see the table). Genuine vDSO support would require patching the
-vDSO entry points (spike 7 proved this is feasible on this kernel) and recording the
-returned `timespec`; that is future work.
+Before a move publishes a new position, the engine reads the candidate
+process's observation and compares it with the first run's observation of that
+step, field by field (or by digest beyond the observation budget). If any
+field differs, or a replay step was not a completed instruction, the candidate
+is killed, the call returns an error and the session stays at its previous
+position. The comparison is made at the target step, not at every step passed
+on the way.
 
-## Reverse operations
+`verify` makes the same comparison for a set of points without moving the
+session. With its defaults it checks **every** recorded point, strictly: one
+attempt per point, and any mismatch or failed read fails the run. Checkpoint
+steps and the steps just before and after them are included and counted
+separately in the report. (The REPL's `fidelity` command uses a stride of 7
+plus those boundary points, strictly.) A diagnostic mode that allows more than
+one attempt exists for investigation; it reports every failed attempt and is
+not used by any test in the repository.
 
-- **reverse-stepi**: target = current − 1; restore the nearest checkpoint at or
-  before it and replay forward.
-- **reverse-step / reverse-next**: reverse-stepi until the source line changes.
-- **reverse-continue**: replay from the first checkpoint recording every execution
-  point where the PC equals an enabled breakpoint address, then restore to the last
-  such point before the current one. (Breakpoints are checked in software during
-  replay, so the checkpoints' memory stays clean and no `BRK` interferes with
-  single-stepping.)
+What the comparison covers and does not cover:
 
-Forward `step`/`continue` in a recording are just seeks to a later execution point,
-which is what makes the web UI's timeline scrubber and the reverse commands the same
-operation from the engine's point of view.
+| Compared | Not compared |
+|---|---|
+| x0–x30 | Memory contents (stack, heap, globals) |
+| SP, PC | FP/SIMD registers, FPCR/FPSR |
+| NZCV flags (PSTATE bits 31..28) | The other PSTATE bits |
+| | TLS pointer and other system registers |
+| | Kernel state: file offsets, signal state, mappings, pid |
 
-## Bounded recording
+So a pass means: at the points checked, the registers the program computes
+with were the same as in the first run. A memory difference is caught only
+once it reaches a register at a checked point. Variable values at particular
+lines are checked only by the tests that name a fixture and expected values
+(`loop_counter`'s `counter`, the `obs_state` table, the generated programs'
+checksums); see [EVIDENCE.md](EVIDENCE.md) for what each of those looks at and
+for the runs and their numbers.
 
-Recording single-steps from `main`. Recording all the way to process exit would
-single-step through libc teardown (`printf`, `exit`), which is both slow and
-produces thousands of checkpoints. `Recorder::record_until(file, line)` stops at a
-source line instead, bounding the recording to the user's own code — all the
-interesting state (the loop, the use-after-free writes, the timer read) is computed
-before the final `printf`. The CLI/`ui` commands default this stop point to the last
-line of `main`.
+Whether the comparison itself can fail is tested by damaging things on
+purpose: `a1_seek_truth.rs` flips a register in the replayed process, makes a
+replay step stop on a signal, kills the replay process, and fails the state
+read, and expects each to fail the seek and leave the position unchanged.
 
-## The replay-fidelity harness
+## What is refused, and what is not detected
 
-`crates/chronos-record/tests/replay_fidelity.rs` is the headline correctness
-artifact. For each supported example it records the run capturing a per-instruction
-digest of architectural state, then seeks to a sampling of execution points and
-asserts the reconstructed digest matches the original, reporting the first differing
-point on divergence.
+| Situation | What Chronos does |
+|---|---|
+| Target imports a clock function served by the vDSO (`clock_gettime`, `gettimeofday`, `time`, …) | Refused before launch. `m6_refusal.rs`, example `clock_reader`. |
+| Target imports an input function (`read`, `fgets`, `fread`, `recv`, `getrandom`, …) | Refused before launch. `m6_refusal.rs`, example `file_io`. |
+| A signal is about to be delivered during the recorded region (including a crash such as SIGSEGV) | Recording stops with `Unsupported`; no session. `a2_unsupported.rs`, example `signal_self`. |
+| The target creates a thread or a process (`clone`, `fork`, `vfork`) during the recorded region | Recording stops with `Unsupported`; the new process is killed. `a2_unsupported.rs`, example `fork_child`. |
+| `exec`, the target's own `brk` instruction, other traps | Recording stops with `Unsupported`. |
+| The same events during a replay | The move fails; the session stays where it was. |
+| A raw `svc`, a function not on the lists, a library making the call for the target | **Not detected.** |
+| Shared memory (`MAP_SHARED`) | **Not detected.** |
+| Events before `main` | Not recorded and not classified, except that thread or process creation there is rejected. |
 
-What the digest hashes, and why, matters:
+The import check is two fixed lists of names. It is not a sandbox and it is
+not general nondeterminism detection; passing it does not show that a target
+replays. Why the vDSO clocks cannot simply be injected like `mrs` reads: the
+vDSO computes the time from the counter and from the kernel's timekeeping
+page, which it reads with ordinary loads that change over real time, and those
+loads are not recorded.
 
-- **General registers, SP, PC, and the NZCV condition flags.** It does **not** hash
-  the rest of PSTATE. The kernel-managed single-step/debug bits (SS bit 21, D bit 9,
-  and neighbours) are set and cleared by the hardware single-step machinery, cannot
-  be controlled by `set_regs` (a set-then-get does not round-trip), and their
-  latching depends on single-step timing — so they varied nondeterministically under
-  load and were the dominant cause of a flaky test, even though the program-visible
-  state was correct. NZCV are the only PSTATE bits the program itself determines.
-- It does **not** hash a raw stack window (an earlier version did; that region
-  includes caller-frame bytes transiently perturbed by the clone injection).
-  Program-visible memory fidelity is covered instead by the reverse-execution value
-  tests (`loop_counter`'s `counter`, `counter_read`'s injected CNTVCT).
+Support that does not exist: recording system-call results or input,
+restoring file offsets (the helper that reads an offset from `/proc` exists in
+`chronos-ptrace` but nothing in replay uses it), signals, threads, optimised
+code, DWARF location lists.
 
-The harness skips checkpoint-boundary steps (the recorded digest there reflects
-transient clone-injection perturbation) and verifies every *interior* sample — the
-ones that exercise re-forking a checkpoint and single-stepping forward — across
-`loop_counter`, `use_after_free`, `counter_read`, and `recursion`. A diverging step
-is retried a few times before failing: a genuine replay bug diverges *persistently*
-and still fails, but a rare, program-invisible nondeterminism in the checkpoint
-machinery that appears only under heavy *concurrent* recording is tolerated. Single-
-session recording is deterministic.
+## Where this has been run
 
-## Known limitations, restated plainly
+All runs for this branch so far were made in an ARM64 guest under QEMU
+software emulation, not on ARM64 hardware. The guest kernel is a real AArch64
+Linux kernel, so ptrace, single-step and `clone` behave as that kernel
+implements them, but nothing that depends on real hardware timing has been
+exercised. The configurations are listed in
+[REPRODUCE.md](REPRODUCE.md#tested-configurations).
 
-- vDSO clock use (`clock_gettime`, …) and file/external-input reads (`fgets`, `read`,
-  `getrandom`, …) are **unsupported and refused at record start** — Chronos declines
-  with a clear message rather than producing a recording that diverges on replay. The
-  fd-offset-restore primitives (spike 6: `read_fd_offset`, injected `lseek`) exist but
-  are not wired into the replay loop, so file replay is not attempted.
-- Nondeterminism outside the handled set — asynchronous signals, shared memory,
-  threads — is out of scope. Threads are rejected; the timer/file/input cases are
-  refused; async signals and `MAP_SHARED` are not currently detected.
-- Location lists (`.debug_loclists`) are not evaluated; they do not occur at `-O0`.
-- Under heavy *concurrent* recording, replay has a rare, program-invisible
-  nondeterminism (tolerated by the harness's retry); single-session use is unaffected.
+## History
+
+Earlier versions of this page, and of the fidelity test, said things that the
+current code does not do and that measurement did not support: that
+checkpoint steps had to be skipped because clone injection disturbed the
+recorded state, that mismatches should be retried because replay was
+occasionally nondeterministic under load, and (in the README) that a window of
+stack memory and the whole of PSTATE were compared. None of that is in the
+engine now. The background and the measurement are in
+[ENGINE_CONTRACT.md §8](ENGINE_CONTRACT.md#8-verification).
