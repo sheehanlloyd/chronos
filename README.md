@@ -82,15 +82,18 @@ general registers, SP, PC and flags with the recorded ones:
 | Generated programs, four runs at once | 81 | 396,167 | 0 |
 
 Four tests that inject a fault on purpose each fail the same check.
-`chronos-bench` timings, p50 / p95 (`stress` is four recorders at once;
-`bench_long` has a checkpoint every 512 instructions):
+`chronos-bench` timings (`stress` is four recorders at once; `bench_long`
+has a checkpoint every 512 instructions). Seeks and reverse-continues are
+p50 / p95 over all samples; the recording time is the median of five
+recordings for `bench_short`, the shorter of two for `bench_long`, clean
+(the other took 479.7 s), and the one recording of `bench_long`, stress:
 
-| Run | Instructions | Recording, p50 | Seek | Reverse-continue, rare breakpoint | Reverse-continue, breakpoint in a loop |
-|---|---|---|---|---|---|
-| `bench_short`, clean | 230 | 0.4 s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
-| `bench_short`, stress | 230 | 0.3 s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
-| `bench_long`, clean | 327,727 | 475.6 s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
-| `bench_long`, stress | 327,727 | 230.8 s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
+| Run | Recordings | Instructions | Recording | Seek | Reverse-continue, rare breakpoint | Reverse-continue, breakpoint in a loop |
+|---|---|---|---|---|---|---|
+| `bench_short`, clean | 5 | 230 | 0.4 s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
+| `bench_short`, stress | 5 | 230 | 0.3 s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
+| `bench_long`, clean | 2 | 327,727 | 475.6 s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
+| `bench_long`, stress | 1 | 327,727 | 230.8 s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
 
 All of this was measured on Ubuntu 24.04 ARM64, kernel 6.8, under QEMU on an
 x86_64 host. Raw data and the exact commands: [docs/TESTING.md](docs/TESTING.md)

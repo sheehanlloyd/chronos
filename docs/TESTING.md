@@ -163,17 +163,21 @@ cargo run --release -p chronos-bench -- --fixture long --iterations 2 --seek-sam
 
 `--mode stress --concurrency 4` runs three more recorders alongside. Each
 run's command is in `evidence/bench/<run>/command.txt`. Results in the
-QEMU guest (`evidence/bench/<run>/summary.json`, p50 / p95):
+QEMU guest (`evidence/bench/<run>/summary.json`). An iteration is one
+recording followed by its seeks and reverse-continues; the seek and
+reverse-continue columns are p50 / p95 over all of a run's samples:
 
-| Run | Steps | Checkpoints held | Recording | Seek | Reverse-continue, sparse | Reverse-continue, dense |
-|---|---|---|---|---|---|---|
-| `bench_short-clean` | 230 | 4 | 538 steps/s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
-| `bench_short-stress` | 230 | 4 | 673 steps/s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
-| `bench_long-clean` | 327,727 | 641 | 683 steps/s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
-| `bench_long-stress` | 327,727 | 641 | 1,420 steps/s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
+| Run | Iterations | Steps | Checkpoints held | Recording | Seek | Reverse-continue, sparse | Reverse-continue, dense |
+|---|---|---|---|---|---|---|---|
+| `bench_short-clean` | 5 | 230 | 4 | 538 steps/s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
+| `bench_short-stress` | 5 | 230 | 4 | 673 steps/s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
+| `bench_long-clean` | 2 | 327,727 | 641 | 683 steps/s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
+| `bench_long-stress` | 1 | 327,727 | 641 | 1,420 steps/s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
 
-`bench_short` uses the default checkpoint interval of 64 and `bench_long`
-uses 512. Seek time follows the distance from the nearest earlier
+The recording rate is the median of the five iterations for `bench_short`,
+the lower of the two (683 and 689 steps/s) for `bench_long-clean`, and the
+one recording of `bench_long-stress`. `bench_short` uses the default
+checkpoint interval of 64 and `bench_long` uses 512. Seek time follows the distance from the nearest earlier
 checkpoint: in `bench_long-clean`, 21 ms and 26 ms for targets 12 steps
 past a checkpoint, 494 ms and 645 ms for targets 507 steps past. The 641
 checkpoints of `bench_long` total 51,280 kB resident, and the debugger
