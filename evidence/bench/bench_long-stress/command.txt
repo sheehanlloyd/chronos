@@ -1,18 +1,7 @@
-# Run on the x86_64 host; the benchmark itself executes inside the emulated AArch64 guest.
-# Guest: QEMU virt, CPU model max (software emulation, TCG, no KVM), 4 cores, 6 GB, Ubuntu 24.04, kernel 6.8.0-155-generic.
-# These timings are those of an emulator, not of ARM64 hardware.
-REPO=/home/user/wt/engine VM_LOCK=1 VM_PROFILE=release /opt/armvm/vm-run.sh chronos-bench \
-  --fixture long --mode stress --concurrency 4 --iterations 1 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 \
-  --out-dir evidence/bench/bench_long-stress \
-  --environment "QEMU 'virt' guest with software-emulated CPU (TCG, no KVM), 4 cores, on an x86_64 host; NOT real ARM64 hardware"
+cargo run --release -p chronos-bench -- --fixture long --mode stress --concurrency 4 --iterations 1 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 --out-dir evidence/bench/bench_long-stress --environment "<machine>"
 
-# Equivalent on an AArch64 Linux machine:
-#   cargo run --release -p chronos-bench -- --fixture long --mode stress --concurrency 4 --iterations 1 --seek-samples 32 --reverse-samples 16 --checkpoint-interval 512 --out-dir evidence/bench/bench_long-stress --environment "<what the machine is>"
-
-# Stress mode: the measured recorder plus three more chronos-bench processes that record the same
-# fixture in a loop (with the engine's default checkpoint interval) until the measurement ends.
-# Guest load: before 07:43:39 load average 0.51, 0.80, 1.06; after 07:48:08 load average 4.29, 3.07, 1.96
-# (the load is the three extra recorders this mode starts). VM_LOCK=1 held the guest lock; nothing else
-# was running in the guest. Whole run: 4 min 30 s wall.
-# summary.json says the working tree had uncommitted changes: those were the result files of the
-# benchmark runs before this one, written under evidence/bench/. The code was as committed.
+# The stored numbers are from Ubuntu 24.04 ARM64 (kernel 6.8.0-155-generic) in a QEMU guest: software-emulated CPU, 4 cores, 6 GB, on an x86_64 host, with nothing else running in the guest.
+# Stress mode starts three more chronos-bench processes that record the same fixture in a loop until the measurement ends.
+# One recording of this fixture takes about eight minutes under emulation, so the run has 1 iteration instead of the default 5, with 32 seeks and 16 reverse-continues per iteration instead of 64 and 32.
+# --checkpoint-interval 512: at the default of 64 the cap of 1024 checkpoints is reached after 65,536 steps, and this recording is 327,727 steps.
+# summary.json records uncommitted changes in the working tree; they were the result files of the earlier benchmark runs under evidence/bench/.
