@@ -206,6 +206,11 @@ impl FidelityReport {
         }
     }
 
+    /// The earliest step for which no attempt matched, if any.
+    pub fn first_failed_step(&self) -> Option<u64> {
+        self.failed_points.iter().copied().min()
+    }
+
     /// Whether every point matched on its first attempt.
     pub fn first_attempt_clean(&self) -> bool {
         self.mismatches.is_empty() && self.acquisition_errors.is_empty()

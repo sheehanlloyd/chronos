@@ -198,6 +198,62 @@ fn wrong_replayed_state_fails_the_seek_and_keeps_the_position() {
 }
 
 #[test]
+fn corrupted_replay_state_is_caught_from_the_step_it_happens() {
+    let mut rec = loop_counter();
+    rec.seek(10).unwrap();
+    // Flip a bit of x28 in the replay process itself after replay step 40. The
+    // program never touches x28, so the damage stays put: every point from 40 up
+    // to the next checkpoint (64) is wrong, and nothing else is.
+    rec.inject_fault(FaultPlan::CorruptReplayAt {
+        step: 40,
+        reg: 28,
+        xor: 0x4,
+    });
+    match rec.seek(50) {
+        Err(RecordError::Divergence { step: 50, detail }) => {
+            assert!(detail.contains("x28"), "{detail}")
+        }
+        other => panic!("expected a divergence at step 50, got {other:?}"),
+    }
+    assert_at(&mut rec, 10);
+    rec.seek(39).unwrap();
+    rec.seek(64).unwrap();
+    rec.seek(10).unwrap();
+
+    let report = rec.verify(VerifyOptions::default()).unwrap();
+    assert!(!report.passed());
+    assert_eq!(report.first_failed_step(), Some(40));
+    assert_eq!(report.failed_points, (40..64).collect::<Vec<u64>>());
+    assert!(report
+        .mismatches
+        .iter()
+        .all(|m| m.field == "x28" && m.actual == m.expected ^ 0x4 && m.attempt == 1));
+    assert!(report.acquisition_errors.is_empty());
+    assert_at(&mut rec, 10);
+}
+
+#[test]
+fn reads_at_a_position_cover_registers_globals_and_locals() {
+    // global_state.c: shared_total starts at 5 and becomes 7; the file-local
+    // file_counter starts at 1 and becomes 4; both before the printf on line 14.
+    let mut rec = Recorder::record_until(&example("global_state"), &[], "global_state.c", 14)
+        .expect("record");
+    assert_eq!(rec.print("shared_total").unwrap().trim(), "7");
+    assert_eq!(rec.print("file_counter").unwrap().trim(), "4");
+    assert_eq!(rec.print("step").unwrap().trim(), "2");
+    rec.seek(0).unwrap();
+    assert_eq!(rec.print("shared_total").unwrap().trim(), "5");
+    assert_eq!(rec.print("file_counter").unwrap().trim(), "1");
+    assert!(rec.print("no_such_variable").is_err());
+
+    // The full register file agrees with the observation and adds PSTATE.
+    let regs = rec.registers().unwrap();
+    let obs = rec.observe().unwrap();
+    assert_eq!((regs.regs, regs.sp, regs.pc), (obs.regs, obs.sp, obs.pc));
+    assert_eq!(regs.pstate & 0xF000_0000, obs.nzcv);
+}
+
+#[test]
 fn verification_does_not_move_the_session() {
     let mut rec = loop_counter();
     rec.seek(23).unwrap();

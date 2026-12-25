@@ -38,5 +38,6 @@ pub use observe::{
 pub use options::{CancelToken, FaultPlan, ObservationMode, RecordOptions, RecordStats};
 pub use point::ExecutionPoint;
 pub use recorder::{
-    BreakpointInfo, ContinueOutcome, Position, Recorder, RecordingEnd, StepOutcome,
+    BreakpointInfo, ContinueOutcome, Position, Recorder, RecordingEnd, SessionProcesses,
+    StepOutcome,
 };

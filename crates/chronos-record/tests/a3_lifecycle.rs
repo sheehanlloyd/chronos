@@ -31,6 +31,22 @@ fn assert_only_session_processes(rec: &Recorder, context: &str) {
     );
     let dead = zombies();
     assert!(dead.is_empty(), "{context}: zombies: {dead:?}");
+    // The session's own account of its processes is the same set.
+    let held = rec.processes();
+    let mut expected: Vec<i32> = held
+        .checkpoints
+        .iter()
+        .map(|(_, pid)| pid.as_raw())
+        .collect();
+    expected.extend(held.live.map(|pid| pid.as_raw()));
+    expected.sort_unstable();
+    let mut actual: Vec<i32> = found.iter().map(|d| d.pid).collect();
+    actual.sort_unstable();
+    assert_eq!(actual, expected, "{context}: processes() matches /proc");
+    assert_eq!(
+        held.checkpoints.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+        rec.checkpoint_steps()
+    );
 }
 
 #[test]

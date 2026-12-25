@@ -237,13 +237,13 @@ impl chronos_server::DebugBackend for RecorderBackend {
                 locals: Vec::new(),
             };
         };
-        let Ok(inf) = rec.inferior_mut() else {
+        let _ = rec.select_frame(frame);
+        let Ok(inf) = rec.inferior() else {
             return LocalsResponse {
                 args: Vec::new(),
                 locals: Vec::new(),
             };
         };
-        let _ = inf.select_frame(frame);
         let to_wire = |v: Vec<(String, String, String)>| {
             v.into_iter()
                 .map(|(name, ty, value)| Variable {

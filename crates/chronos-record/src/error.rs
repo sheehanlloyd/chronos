@@ -158,6 +158,10 @@ pub enum RecordError {
         line: u64,
     },
 
+    /// The ELF symbol table does not define this name. Session state: unchanged.
+    #[error("no symbol named {0:?}")]
+    NoSuchSymbol(String),
+
     /// A file name matches more than one source file in the debug information.
     /// Session state: unchanged.
     #[error("file name {file:?} is ambiguous; it matches {}", candidates.join(", "))]

@@ -128,6 +128,18 @@ pub enum FaultPlan {
         /// The replay step.
         step: u64,
     },
+    /// After replay step `step` completes, XOR `xor` into general register `reg`
+    /// (0..=30) of the replay process itself. Unlike
+    /// [`FaultPlan::PerturbRegister`] this changes the real replayed state, so
+    /// the damage carries forward into every later step of that replay.
+    CorruptReplayAt {
+        /// The replay step.
+        step: u64,
+        /// General register index, 0..=30.
+        reg: usize,
+        /// Bits to flip.
+        xor: u64,
+    },
     /// Make every state read at point `step` fail.
     FailReadAt {
         /// The execution point.

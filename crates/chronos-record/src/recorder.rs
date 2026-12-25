@@ -32,10 +32,11 @@ use crate::observe::{
 };
 use crate::options::{CancelToken, FaultPlan, ObservationMode, RecordOptions, RecordStats};
 use chronos_arch::encoding::decode_mrs_timer;
-use chronos_arch::{ModuleAddr, UserRegs, VirtAddr};
+use chronos_arch::{ModuleAddr, Pid, UserRegs, VirtAddr};
 use chronos_core::{step_tracee, BreakpointId, Inferior, StopReason};
 use chronos_dwarf::{CfaRule, LineRow, LineTable};
 use chronos_ptrace::{PtraceEvent, Tracee};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
@@ -267,16 +268,30 @@ pub enum ContinueOutcome {
     EndOfRecording,
 }
 
+/// The processes a session holds (see [`Recorder::processes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionProcesses {
+    /// The live process at the current position; `None` at the terminal point.
+    pub live: Option<Pid>,
+    /// `(step, pid)` of every checkpoint, in step order.
+    pub checkpoints: Vec<(u64, Pid)>,
+}
+
 /// A breakpoint as the engine holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BreakpointInfo {
     /// Stable id, never reused within a session.
     pub id: BreakpointId,
-    /// The source file, as its path is written in the debug information.
+    /// The source file, as its path is written in the debug information. Empty
+    /// for a symbol breakpoint.
     pub file: String,
     /// The line the breakpoint is on. This is the requested line, or the next
-    /// line in the file that has code when the requested one has none.
+    /// line in the file that has code when the requested one has none. 0 for a
+    /// symbol breakpoint.
     pub line: u64,
+    /// The symbol name, for a breakpoint added with
+    /// [`Recorder::add_breakpoint_symbol`].
+    pub symbol: Option<String>,
     /// Every address the breakpoint covers (see [`Recorder::add_breakpoint`]).
     pub addrs: Vec<VirtAddr>,
     /// How many recorded execution points have their PC at one of `addrs`, over
@@ -336,7 +351,7 @@ impl Tape {
 /// Active test faults, with a use count per plan.
 #[derive(Default)]
 struct Faults {
-    plans: Vec<(FaultPlan, u32)>,
+    plans: Vec<(FaultPlan, Cell<u32>)>,
 }
 
 impl Faults {
@@ -352,6 +367,18 @@ impl Faults {
         self.any(|p| matches!(p, FaultPlan::InterruptReplayAt { step } if *step == g))
     }
 
+    /// The `(register, xor)` corruptions to apply to the replay process after
+    /// replay step `g`.
+    fn corruptions_at(&self, g: u64) -> Vec<(usize, u64)> {
+        self.plans
+            .iter()
+            .filter_map(|(p, _)| match p {
+                FaultPlan::CorruptReplayAt { step, reg, xor } if *step == g => Some((*reg, *xor)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn fail_read_at(&self, s: u64) -> bool {
         self.any(|p| matches!(p, FaultPlan::FailReadAt { step } if *step == s))
     }
@@ -360,11 +387,11 @@ impl Faults {
         self.any(|p| matches!(p, FaultPlan::FailCheckpointAt { step } if *step == s))
     }
 
-    fn perturb(&mut self, obs: &mut Observation) {
-        for (plan, used) in &mut self.plans {
+    fn perturb(&self, obs: &mut Observation) {
+        for (plan, used) in &self.plans {
             if let FaultPlan::PerturbRegister { step, attempts, .. } = plan {
-                if *step == obs.step && attempts.map(|m| *used < m).unwrap_or(true) {
-                    *used += 1;
+                if *step == obs.step && attempts.map(|m| used.get() < m).unwrap_or(true) {
+                    used.set(used.get() + 1);
                     obs.perturb(plan);
                 }
             }
@@ -376,7 +403,7 @@ impl Faults {
 fn acquire<E: Into<RecordError>>(
     read: impl FnOnce() -> std::result::Result<UserRegs, E>,
     step: u64,
-    faults: &mut Faults,
+    faults: &Faults,
 ) -> Result<Observation> {
     if faults.fail_read_at(step) {
         return Err(RecordError::Injected(format!(
@@ -394,7 +421,7 @@ fn acquire<E: Into<RecordError>>(
 fn reap_spawned<E>(event_msg: std::result::Result<u64, E>) {
     if let Ok(pid) = event_msg {
         if pid > 0 && pid <= i32::MAX as u64 {
-            chronos_ptrace::kill_and_reap(chronos_arch::Pid(pid as i32));
+            chronos_ptrace::kill_and_reap(Pid(pid as i32));
         }
     }
 }
@@ -446,6 +473,16 @@ fn replay_step(tracee: &mut Tracee, g: u64, tape: &Tape, faults: &Faults) -> Res
                 regs.set_x(rt as usize, val);
                 tracee.set_regs(&regs)?;
             }
+            let corruptions = faults.corruptions_at(g);
+            if !corruptions.is_empty() {
+                let mut regs = tracee.get_regs()?;
+                for (reg, xor) in corruptions {
+                    if let Some(old) = regs.x(reg) {
+                        regs.set_x(reg, old ^ xor);
+                    }
+                }
+                tracee.set_regs(&regs)?;
+            }
             Ok(None)
         }
         StepKind::Exited(code) if recorded_exit == Some(code) => Ok(Some(code)),
@@ -483,6 +520,7 @@ struct Bp {
     id: BreakpointId,
     file: String,
     line: u64,
+    symbol: Option<String>,
     addrs: Vec<VirtAddr>,
     hits: u64,
 }
@@ -598,7 +636,12 @@ impl Recorder {
             breakpoints: Vec::new(),
             next_bp_id: 1,
             faults: Faults {
-                plans: opts.faults.iter().cloned().map(|p| (p, 0)).collect(),
+                plans: opts
+                    .faults
+                    .iter()
+                    .cloned()
+                    .map(|p| (p, Cell::new(0)))
+                    .collect(),
             },
             opts,
             checkpoint_cap_reached: false,
@@ -871,7 +914,8 @@ impl Recorder {
     // ---- reading state at the current position ------------------------------
 
     /// The positioned inferior, for `print`, `backtrace`, locals and memory reads.
-    /// At the terminal point there is no process and this is
+    /// It is a view for reading; do not change the process through it. At the
+    /// terminal point there is no process and this is
     /// [`RecordError::NoLiveState`].
     pub fn inferior(&self) -> Result<&Inferior> {
         match self.terminal_code() {
@@ -880,28 +924,46 @@ impl Recorder {
         }
     }
 
-    /// Mutable access to the positioned inferior (frame selection). Same terminal
-    /// rule as [`Recorder::inferior`].
-    pub fn inferior_mut(&mut self) -> Result<&mut Inferior> {
-        match self.terminal_code() {
-            Some(_) => Err(self.no_live_state(self.cur_step)),
-            None => Ok(&mut self.inf),
+    /// Select the stack frame that `print` and locals are evaluated in (0 is the
+    /// innermost). Every move resets the selection to frame 0. Same terminal rule
+    /// as [`Recorder::inferior`].
+    ///
+    /// The engine does not hand out mutable access to the live process: running
+    /// it directly would move it away from `current_step()` behind the engine's
+    /// back.
+    pub fn select_frame(&mut self, index: usize) -> Result<()> {
+        if self.terminal_code().is_some() {
+            return Err(self.no_live_state(self.cur_step));
         }
+        Ok(self.inf.select_frame(index)?)
     }
 
     /// The observed register state at the current position, read from the live
     /// process. A failed read is an error, never a zeroed observation.
-    pub fn observe(&mut self) -> Result<Observation> {
-        if self.terminal_code().is_some() {
-            return Err(self.no_live_state(self.cur_step));
+    pub fn observe(&self) -> Result<Observation> {
+        let inf = self.inferior()?;
+        acquire(|| inf.registers(), self.cur_step, &self.faults)
+    }
+
+    /// The full register file (x0..x30, SP, PC, PSTATE) at the current position.
+    pub fn registers(&self) -> Result<UserRegs> {
+        Ok(self.inferior()?.registers()?)
+    }
+
+    /// The processes this session holds right now: the live process at the
+    /// current position (none at the terminal point) and one per checkpoint.
+    pub fn processes(&self) -> SessionProcesses {
+        SessionProcesses {
+            live: match self.terminal_code() {
+                Some(_) => None,
+                None => Some(self.inf.pid()),
+            },
+            checkpoints: self
+                .checkpoints
+                .iter()
+                .map(|c| (c.step, c.tracee.pid()))
+                .collect(),
         }
-        let Recorder {
-            inf,
-            faults,
-            cur_step,
-            ..
-        } = self;
-        acquire(|| inf.registers(), *cur_step, faults)
     }
 
     /// The program counter at the current position.
@@ -943,6 +1005,9 @@ impl Recorder {
                 RecordError::Replay(format!("no checkpoint at or before step {target}"))
             })?;
         let base = checkpoints[idx].step;
+        if opts.cancel.take() {
+            return Err(RecordError::Cancelled);
+        }
         if faults.fail_checkpoint_at(base) {
             return Err(RecordError::Injected(format!(
                 "cloning the checkpoint at step {base} failed"
@@ -967,11 +1032,11 @@ impl Recorder {
 
     /// Compare a candidate with the first run at its step. A terminal candidate
     /// has no state to compare (its exit status was checked by the last step).
-    fn check_candidate(&mut self, cand: &Candidate) -> Result<Vec<(String, u64, u64)>> {
+    fn check_candidate(&self, cand: &Candidate) -> Result<Vec<(String, u64, u64)>> {
         if cand.exit.is_some() {
             return Ok(Vec::new());
         }
-        let obs = acquire(|| cand.tracee.get_regs(), cand.step, &mut self.faults)?;
+        let obs = acquire(|| cand.tracee.get_regs(), cand.step, &self.faults)?;
         Ok(self.tape.compare(&obs))
     }
 
@@ -1201,7 +1266,7 @@ impl Recorder {
         if let Some(existing) = self
             .breakpoints
             .iter()
-            .find(|b| b.file == path && b.line == line)
+            .find(|b| b.symbol.is_none() && b.file == path && b.line == line)
         {
             return Ok(existing.id);
         }
@@ -1209,6 +1274,40 @@ impl Recorder {
             .into_iter()
             .map(|m| self.inf.translator().to_virt(ModuleAddr(m)))
             .collect();
+        Ok(self.push_breakpoint(path, line, None, addrs))
+    }
+
+    /// Add a breakpoint at the address of an ELF symbol (a function, or a label
+    /// in hand-written assembly) and return its id.
+    ///
+    /// The breakpoint covers exactly the symbol's address: for a C function that
+    /// is its first instruction, before the prologue has run. A name the symbol
+    /// table does not define is [`RecordError::NoSuchSymbol`]. Adding a symbol
+    /// that already has a breakpoint returns the existing id.
+    pub fn add_breakpoint_symbol(&mut self, name: &str) -> Result<BreakpointId> {
+        let module = self
+            .inf
+            .elf()
+            .symbol(name)?
+            .ok_or_else(|| RecordError::NoSuchSymbol(name.to_string()))?;
+        if let Some(existing) = self
+            .breakpoints
+            .iter()
+            .find(|b| b.symbol.as_deref() == Some(name))
+        {
+            return Ok(existing.id);
+        }
+        let addr = self.inf.translator().to_virt(module);
+        Ok(self.push_breakpoint(String::new(), 0, Some(name.to_string()), vec![addr]))
+    }
+
+    fn push_breakpoint(
+        &mut self,
+        file: String,
+        line: u64,
+        symbol: Option<String>,
+        addrs: Vec<VirtAddr>,
+    ) -> BreakpointId {
         let hits = self
             .tape
             .trace
@@ -1219,12 +1318,13 @@ impl Recorder {
         self.next_bp_id += 1;
         self.breakpoints.push(Bp {
             id,
-            file: path,
+            file,
             line,
+            symbol,
             addrs,
             hits,
         });
-        Ok(id)
+        id
     }
 
     /// Remove a breakpoint. An id that does not exist (including one already
@@ -1247,6 +1347,7 @@ impl Recorder {
                 id: b.id,
                 file: b.file.clone(),
                 line: b.line,
+                symbol: b.symbol.clone(),
                 addrs: b.addrs.clone(),
                 hits: b.hits,
             })
@@ -1394,7 +1495,7 @@ impl Recorder {
     /// Arm a deliberate failure. Test-only; see [`FaultPlan`].
     #[doc(hidden)]
     pub fn inject_fault(&mut self, plan: FaultPlan) {
-        self.faults.plans.push((plan, 0));
+        self.faults.plans.push((plan, Cell::new(0)));
     }
 
     /// Disarm every injected fault.

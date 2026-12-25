@@ -149,6 +149,22 @@ fn breakpoint_in_a_recursive_function_hits_once_per_activation() {
         "strictly earlier: {steps:?}"
     );
 
+    // Frame selection reads a caller's variables and is reset by the next move.
+    // The session is at the outermost activation (n = 5); its caller is main.
+    rec.select_frame(1).expect("select the caller");
+    assert!(rec.print("n").is_err(), "main has no n");
+    assert!(rec.select_frame(99).is_err(), "no such frame");
+    assert_eq!(
+        rec.stepi().unwrap(),
+        StepOutcome::Moved { step: steps[5] + 1 }
+    );
+    assert_eq!(
+        int(&rec, "n"),
+        5,
+        "back to the innermost frame after a move"
+    );
+    rec.seek(steps[5]).unwrap();
+
     // Nothing earlier: an explicit start-of-history outcome, at step 0.
     assert_eq!(
         rec.reverse_continue().unwrap(),
@@ -377,6 +393,40 @@ fn duplicate_invalid_and_unresolvable_breakpoints() {
         }
     }
     assert_eq!(rec.breakpoints().len(), 2);
+}
+
+#[test]
+fn breakpoint_on_a_symbol_stops_at_its_address() {
+    let mut rec =
+        Recorder::record_until(&example("recursion"), &[], "recursion.c", 15).expect("record");
+    let id = rec
+        .add_breakpoint_symbol("recurse")
+        .expect("symbol breakpoint");
+    assert_eq!(rec.add_breakpoint_symbol("recurse").unwrap(), id);
+    let info = rec.breakpoints().remove(0);
+    assert_eq!(info.symbol.as_deref(), Some("recurse"));
+    assert_eq!((info.file.as_str(), info.line), ("", 0));
+    assert_eq!(info.addrs.len(), 1);
+    assert_eq!(info.hits, 6, "entered once per activation");
+
+    // A symbol breakpoint and a line breakpoint are different breakpoints even
+    // when they are in the same function.
+    let line = rec
+        .add_breakpoint("recursion.c", 4)
+        .expect("line breakpoint");
+    assert_ne!(line, id);
+
+    // Going back from the end, the body line of the innermost activation comes
+    // first, then that activation's entry.
+    hit_step(rec.reverse_continue().unwrap(), line);
+    let entry = hit_step(rec.reverse_continue().unwrap(), id);
+    assert_eq!(rec.pc().unwrap(), info.addrs[0]);
+    assert_eq!(rec.current_step(), entry);
+
+    match rec.add_breakpoint_symbol("no_such_symbol") {
+        Err(RecordError::NoSuchSymbol(name)) => assert_eq!(name, "no_such_symbol"),
+        other => panic!("expected NoSuchSymbol, got {other:?}"),
+    }
 }
 
 #[test]
