@@ -140,6 +140,21 @@ pub enum FaultPlan {
         /// Bits to flip.
         xor: u64,
     },
+    /// When a replay process reaches point `step` (by completing replay step
+    /// `step`, or by being cloned from a checkpoint taken at `step`), XOR `xor`
+    /// into the byte at `addr` in that process. This is real damage to the
+    /// replayed memory. Memory is not part of the observed state, so a seek to
+    /// `step` still succeeds and the position is published with the wrong
+    /// byte; the damage is only noticed by the engine if it later reaches a
+    /// register.
+    CorruptMemoryAt {
+        /// The execution point.
+        step: u64,
+        /// Address of the byte in the target.
+        addr: u64,
+        /// Bits to flip.
+        xor: u8,
+    },
     /// Make every state read at point `step` fail.
     FailReadAt {
         /// The execution point.
