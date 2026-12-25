@@ -7,13 +7,12 @@ instructions. Stepping backwards, reverse-continuing to a breakpoint or
 dragging a timeline replays the run to that earlier point, from a terminal
 REPL or a local web UI.
 
-![The web UI stopped on a breakpoint after a reverse continue](docs/img/live-breakpoint-hit.png)
+![The web UI: a breakpoint, two reverse continues, a drag on the timeline and three steps](docs/img/live-reverse-demo.gif)
 
-*`chronos ui examples/build/loop_counter` after one reverse continue to a
-breakpoint on line 7, captured in an Ubuntu 24.04 ARM64 guest under QEMU.
-Screen recording of the same session:
-[docs/img/live-reverse-demo.webm](docs/img/live-reverse-demo.webm). How the
-pictures were taken: [docs/img/README.md](docs/img/README.md).*
+*`chronos ui examples/build/loop_counter` in an Ubuntu 24.04 ARM64 guest under
+QEMU: a breakpoint on line 7, two reverse continues, a drag on the timeline
+back to step 408, three steps forward ([webm](docs/img/live-reverse-demo.webm)).
+How each picture was made: [docs/img/README.md](docs/img/README.md).*
 
 ## Going backwards
 
@@ -22,16 +21,8 @@ backwards with a scripted session (the REPL reads commands from a pipe as
 well as from a terminal):
 
 ```sh
-printf '%s\n' \
-  'break loop_counter.c:7' \
-  'reverse-continue' \
-  'print counter' \
-  'reverse-continue' \
-  'print counter' \
-  'reverse-step' \
-  'step' \
-  'print i' \
-  'quit' \
+printf '%s\n' 'break loop_counter.c:7' reverse-continue 'print counter' \
+  reverse-continue 'print counter' reverse-step step 'print i' quit \
 | target/debug/chronos replay examples/build/loop_counter
 ```
 
@@ -61,11 +52,48 @@ one iteration further back, to 4753. `reverse-step` goes back one source
 line, `step` forward one, and `i` is 98 there.
 
 This is the output on Ubuntu 24.04 ARM64 (gcc 13.3.0, glibc 2.39) under
-QEMU. Step counts and addresses depend on the compiler and C library. They
-repeat from run to run on one machine, because the target runs with
-address-space randomisation off.
+QEMU. Step counts and addresses depend on the compiler and C library, and
+repeat from run to run on one machine because the target runs with
+address-space randomisation off. Below, the same commands typed at a
+terminal in that guest. Standard output is a terminal there, so the C library
+writes `counter = 4950` as `printf` runs and the recording is 4379
+instructions:
 
-<!-- results -->
+![The session above typed at the chronos prompt](docs/img/terminal-reverse.gif)
+
+## Results
+
+![Diagram: restore the checkpoint at step 960, replay 36 instructions to step 996](docs/img/reverse-continue.gif)
+
+A diagram of the first `reverse-continue` above, drawn with its step numbers:
+Chronos restores the checkpoint at step 960 and replays 36 instructions to
+the breakpoint hit at step 996. Seek time follows that replay distance:
+
+![Seek time against instructions replayed from the nearest earlier checkpoint](docs/img/seek-cost.svg)
+
+The replay check rebuilds every step of a recording and compares all
+registers with the recorded ones:
+
+| Programs | Count | Points compared | Mismatches |
+|---|---|---|---|
+| Fixtures in `examples/` | 9 | 10,054 | 0 |
+| Generated programs | 12 | 57,819 | 0 |
+| Generated programs, four runs at once | 81 | 396,167 | 0 |
+
+Four tests that inject a fault on purpose each fail the same check.
+`chronos-bench` timings, p50 / p95 (`stress` is four recorders at once;
+`bench_long` has a checkpoint every 512 instructions):
+
+| Run | Instructions | Recording, p50 | Seek | Reverse-continue, rare breakpoint | Reverse-continue, breakpoint in a loop |
+|---|---|---|---|---|---|
+| `bench_short`, clean | 230 | 0.4 s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
+| `bench_short`, stress | 230 | 0.3 s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
+| `bench_long`, clean | 327,727 | 475.6 s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
+| `bench_long`, stress | 327,727 | 230.8 s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
+
+All of this was measured on Ubuntu 24.04 ARM64, kernel 6.8, under QEMU on an
+x86_64 host. Raw data and the exact commands: [docs/EVIDENCE.md](docs/EVIDENCE.md)
+and [evidence/](evidence/).
 
 ## Quick start
 
@@ -132,18 +160,13 @@ More: [docs/REPLAY.md](docs/REPLAY.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE
 
 ## Testing
 
-On Linux ARM64:
-
-```sh
-make verify
-```
-
-runs formatting and lint checks, builds the examples, runs the unit and
-integration tests (which drive real processes), then records and replays
-generated C programs, comparing every step, and confirms that deliberately
-broken runs are reported. Logs go to `target/evidence/`. `make stress` runs
-more generated programs and `make bench` times recording and seeks. On any
-other Linux host, `make host-check` runs the tests that need no ptrace.
+On Linux ARM64, `make verify` runs formatting and lint checks, builds the
+examples, runs the unit and integration tests (which drive real processes),
+then records and replays generated C programs, comparing every step, and
+confirms that deliberately broken runs are reported. Logs go to
+`target/evidence/`. `make stress` runs more generated programs and
+`make bench` times recording and seeks. On any other Linux host,
+`make host-check` runs the tests that need no ptrace.
 
 ## Repository layout
 
