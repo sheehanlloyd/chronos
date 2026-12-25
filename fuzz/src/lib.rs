@@ -234,8 +234,7 @@ fn gen_getrandom(rng: &mut SplitMix64, idx: u64) -> Snippet {
     }
 }
 
-/// clock_gettime calls (vDSO path on aarch64 — the BRK-patched entry
-/// points once M6 lands).
+/// clock_gettime calls (the vDSO path on aarch64).
 fn gen_clock_gettime(rng: &mut SplitMix64, idx: u64) -> Snippet {
     let reps = rng.range(1, 6);
     let clock = if rng.chance(1, 2) {
@@ -258,8 +257,8 @@ fn gen_clock_gettime(rng: &mut SplitMix64, idx: u64) -> Snippet {
     }
 }
 
-/// Direct generic-timer reads via `mrs xN, cntvct_el0` — untrappable from
-/// userspace, handled by Chronos's static MRS scan (SPEC §6.4). Guarded
+/// Direct generic-timer reads via `mrs xN, cntvct_el0`, which cannot be
+/// trapped from userspace. Guarded
 /// with `#ifdef __aarch64__` inside the generated C so the generator
 /// itself stays portable.
 fn gen_cntvct(rng: &mut SplitMix64, idx: u64) -> Snippet {

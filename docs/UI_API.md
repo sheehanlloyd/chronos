@@ -1,33 +1,32 @@
-# Chronos web UI ↔ server JSON contract
+# Web UI HTTP API
 
-JSON contract between `chronos-server` and the embedded UI. The server talks to
-a `DebugBackend` trait; `MockBackend` implements it for UI work without a live
-target, and `chronos-cli` wires the real recorder for `chronos ui`.
+The JSON API between `chronos-server` and the web UI. The server talks to a
+`DebugBackend` trait: `chronos ui` provides the live backend, and
+`MockBackend` provides simulated data for working on the UI on any host.
 
-The Rust image of every shape below lives in `crates/chronos-server/src/types.rs`
-and is pinned by unit tests there; the HTTP behaviour is pinned by
-`crates/chronos-server/tests/http_api.rs`.
+The Rust types for every shape below are in
+`crates/chronos-server/src/types.rs`, with unit tests for the wire format;
+`crates/chronos-server/tests/http_api.rs` tests the HTTP behaviour.
 
 ## Who may connect
 
-The server is for the person who started it, on the machine it runs on.
+The server is for local use by the person who started it.
 
-- **Loopback only.** It binds `127.0.0.1`, on `--port` or a free port. There is
-  no option to bind anything else.
+- **Loopback.** It binds `127.0.0.1`, on `--port` or a free port.
 - **Session token.** Every launch creates a random token and prints one line:
 
   ```
   chronos ui listening on http://127.0.0.1:<port>/?token=<64 hex digits>
   ```
 
-  That URL is the way in. Every `/api/*` request must send the token in the
+  Every `/api/*` request must send the token in the
   `X-Chronos-Token` header. The WebSocket handshake cannot carry custom headers
   from a browser, so `/api/ws` (and only it) also accepts `?token=<token>`.
   The page reads the token from its own URL; it is never put in a cookie.
   Missing or wrong token → `401 unauthorized`.
 - **Host check.** `Host` must be `127.0.0.1:<port>` or `localhost:<port>`
   (this applies to the page and its assets too). Anything else →
-  `403 forbidden`. This stops DNS-rebinding pages.
+  `403 forbidden`, which stops DNS-rebinding pages.
 - **Origin check.** If a request has an `Origin` header it must be the server's
   own origin (`http://` + the `Host` it was sent to). Anything else →
   `403 forbidden`, even with a valid token. The server sends no CORS headers,
@@ -53,46 +52,14 @@ sent. A session has a fixed list of source files, each with an opaque id:
 `Location`, `Frame` and `Breakpoint` carry a `source_id` (or `null` when the
 file is not readable, e.g. a libc frame) next to a display name.
 
-## Backend trait (Rust, in chronos-server)
+## Backend
 
-```rust
-pub trait DebugBackend: Send + 'static {
-    /// Called once, before the backend moves to its thread; must not touch the
-    /// debug session.
-    fn capabilities(&self) -> Capabilities;
-    /// Whether start() has slow work to do (default false).
-    fn startup(&self) -> bool;
-    /// One-time set-up on the backend thread (a live session records here).
-    fn start(&mut self);
-    /// A way to stop the backend's current long operation (default none).
-    fn interrupt(&self) -> Option<Interrupt>;
-    fn state(&mut self) -> SessionState;
-    fn sources(&mut self) -> Vec<SourceEntry>;
-    /// `id` is untrusted. Anything that is not a listed id is `NotFound`.
-    fn source(&mut self, id: &str) -> Result<SourceFile, SourceError>;
-    fn stack(&mut self) -> Vec<Frame>;
-    fn locals(&mut self, frame: usize) -> LocalsResponse;
-    fn registers(&mut self) -> Registers;
-    fn timeline(&mut self) -> Timeline;
-    /// The verb is already known to be supported and the argument is already
-    /// parsed. Returns the new state, or an error with one of the codes below.
-    fn command(&mut self, cmd: Command) -> Result<SessionState, CommandError>;
-}
-
-pub enum Command {
-    Continue, Step, Next, Stepi, Finish,
-    ReverseContinue, ReverseStep, ReverseNext, ReverseStepi,
-    Break(BreakTarget),   // Line { file, line } | Function(name)
-    Delete(u32),          // breakpoint id
-    Seek(u64),            // step
-}
-```
-
+`DebugBackend` (in `crates/chronos-server/src/lib.rs`) has one method per
+read (`state`, `sources`, `source`, `stack`, `locals`, `registers`,
+`timeline`) and one `command` method that takes an already parsed `Command`.
 `capabilities`, `startup` and `interrupt` are called once before the backend
-moves to its thread. Everything else runs on that one thread, one call at a
-time, and the backend is dropped there.
-`chronos_server::SourceSet` implements the source-file rules above and is what
-a backend should use for `sources` / `source`.
+moves to its own thread. Everything else runs on that thread, one call at a
+time. `chronos_server::SourceSet` implements the source-file rules above.
 
 ## Wire types (serde JSON, snake_case fields)
 
@@ -101,7 +68,7 @@ a backend should use for `sources` / `source`.
 {
   "status": "initializing" | "stopped" | "running" | "exited" | "failed",
   "exit_code": null | 0,            // set only when status is "exited"
-  "error": null | "recording refused: ...",  // set only when status is "failed"
+  "error": null | "cannot record faithfully: ...",  // set only when status is "failed"
   "pc": "0xaaaaaaaa0760",           // hex string; "" when there is nothing to inspect
   "location": { "source_id": "src-0" | null, "file": "loop_counter.c", "line": 7, "column": 5 } | null,
   "stop_reason": StopReason | null, // null while initializing or failed
@@ -111,7 +78,7 @@ a backend should use for `sources` / `source`.
 // "exit_code" is set, "pc" is "" and "location" is null: there is no process.
 
 // StopReason — an object tagged with "kind"
-{ "kind": "entry" }                              // first stop of a new mock session (step 0)
+{ "kind": "entry" }                              // first stop of a new mock session, at step 0
 { "kind": "step" }                               // a step/next/stepi/finish finished (either direction)
 { "kind": "seek" }                               // a timeline seek landed here
 { "kind": "breakpoint", "breakpoint_id": 1 }     // stopped on that breakpoint (either direction)
@@ -142,7 +109,7 @@ a backend should use for `sources` / `source`.
 
 // Locals — GET /api/locals?frame=0
 { "seq": 4, "available": true, "args": [Variable], "locals": [Variable] }
-// "available": false (with empty lists) when there is no process at this point
+// "available": false, with empty lists, when there is no process at this point
 // or no such frame.
 // Variable
 { "name": "n", "type": "int", "value": "5",
@@ -154,27 +121,27 @@ a backend should use for `sources` / `source`.
   "sp": "0x...", "pc": "0x...", "pstate": { "raw": "0x60000000",
   "flags": { "n": false, "z": true, "c": true, "v": false } } }
 // "available": false when there is no process to read (exited point, failed
-// session): "gprs" is [], "sp", "pc" and "pstate.raw" are "". Zeros are never
-// sent in place of values that could not be read.
+// session): "gprs" is [], and "sp", "pc" and "pstate.raw" are "".
 
 // Timeline — GET /api/timeline (plus "seq"), and inside every StateUpdate
 { "recording": true,
-  "current_step": 12345,            // execution point: steps since run start
-  "total_steps": 98765,             // extent of the recording
-  "checkpoints": [ { "id": 0, "step": 0 }, { "id": 1, "step": 10000 } ],
-  "hits": [ { "step": 4242, "breakpoint_id": 1 } ] | null }
+  "current_step": 996,              // the step the session is at
+  "total_steps": 3678,              // the final step of the recording
+  "checkpoints": [ { "id": 0, "step": 0 }, { "id": 1, "step": 64 } ],
+  "hits": [ { "step": 986, "breakpoint_id": 1 }, { "step": 996, "breakpoint_id": 1 } ] | null }
 // "hits": every recorded point at a breakpoint, in step order. [] means there
-// are none. null means they are not listed: the session has no recording, the
-// recording is longer than the engine keeps full per-step state for (about
-// 240,000 steps by default), or there are more than 5000 hits.
+// are none. null means they are not listed: the session is still starting,
+// the recording is longer than about 240,000 steps, or there are more than
+// 5000 hits.
 
 // StateUpdate — the response to POST /api/command, and (with "type": "state")
 // every WebSocket message
 { "seq": 5, "request_id": "ui-12" | null, "state": SessionState, "timeline": Timeline }
 
 // Error — the body of every non-2xx API response
-{ "error": { "code": "out_of_range", "message": "step 900 is past the end ..." },
-  "request_id": "ui-12" }           // only when the request carried one
+{ "error": { "code": "out_of_range",
+             "message": "step 9000 is past the end of the recording (0..=3678)" },
+  "request_id": "ui-12" }           // present only when the request carried one
 ```
 
 ## Sequence numbers
@@ -202,9 +169,9 @@ A session that has to start up first (the live backend) is `initializing` with
 | GET | `/api/capabilities` | Capabilities |
 | GET | `/api/state` | SessionState + `seq` |
 | GET | `/api/sources` | `{ sources }` |
-| GET | `/api/source?id=<id>` | SourceFile; `404 not_found`, `413 too_large`; `400 bad_request` without `id` (there is no path parameter) |
+| GET | `/api/source?id=<id>` | SourceFile; `404 not_found`, `413 too_large`; `400 bad_request` without `id` |
 | GET | `/api/stack` | `{ seq, frames }` |
-| GET | `/api/locals?frame=n` | `{ seq, args, locals }` (`frame` defaults to 0) |
+| GET | `/api/locals?frame=n` | `{ seq, available, args, locals }` (`frame` defaults to 0) |
 | GET | `/api/registers` | Registers + `seq` |
 | GET | `/api/timeline` | Timeline + `seq` |
 | POST | `/api/command` | body `{ "cmd": string, "arg": string\|null, "request_id": string\|null }` → StateUpdate |
@@ -241,12 +208,11 @@ shows no control for it.
 Moving at an end of the recording is not an error. A forward move at the final
 step, or a backward move at step 0, succeeds, leaves the session where it is,
 and reports `end_of_recording` or `start_of_history`. A continue that hits no
-breakpoint goes to that end and reports the same; it is never reported as a
-breakpoint.
+breakpoint goes to that end and reports the same.
 
 ### Breakpoints
 
-The backend's breakpoint list is the engine's list; nothing is kept beside it.
+The backend's breakpoint list is the engine's list.
 
 - A hit means the PC at that point is one of the breakpoint's addresses: the
   line is about to run.
@@ -282,9 +248,9 @@ The backend's breakpoint list is the engine's list; nothing is kept beside it.
      no process at that point: `pc` is `""`, registers and locals are
      `available: false`, the stack is empty. One step back is a normal point.
    - `failed`, with the engine's message in `error`, if the target could not
-     be recorded (refused because of what it imports, an unsupported event
-     such as a signal or a new thread, the step budget). Every command is then
-     `409 session_failed`. A session does not leave `failed`.
+     be recorded (an import on the refusal lists, a signal or a new thread,
+     the step budget). Every command is then `409 session_failed`, for the
+     rest of the session.
 3. `chronos ui` runs until SIGINT (Ctrl-C), SIGTERM or SIGHUP. It then
    interrupts whatever the engine is doing, kills and reaps every process of
    the session, and exits with status 0.
@@ -326,14 +292,12 @@ How the live backend maps engine errors (`chronos_record::RecordError`):
 `engine_error`. The message is always the engine's own. All of these leave the
 session at its previous position.
 
-A failed command does not change the session unless the state says otherwise;
-`delete` of an unknown id is an error, not a silent success.
 
 ## Backlog and scrubbing
 
 - One thread owns the debug session and runs requests in order. At most 64
   requests may wait for it; beyond that a request is refused at once with
-  `503 busy`. Nothing waits without bound and nothing is dropped silently.
+  `503 busy`.
 - Scrubbing is "latest wins". When a `seek` reaches the front of the queue and
   a newer `seek` is already waiting behind it with no other command in
   between, the older one is answered `409 superseded` and not run. Every seek
@@ -364,6 +328,5 @@ A failed command does not change the session unless the state says otherwise;
 
 ## Frontend
 
-Dependency-free vanilla HTML/CSS/JS in `ui/dist/` (no npm, no build step),
-embedded via rust-embed. `ui/dist` is the source. An optional browser check
-lives in `ui/tests/` (see its README).
+Plain HTML, CSS and JavaScript in `ui/dist/`, with no dependencies and no
+build step, embedded with rust-embed. A browser check is in `ui/tests/`.

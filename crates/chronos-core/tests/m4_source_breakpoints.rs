@@ -1,4 +1,4 @@
-//! M4 acceptance: source-level breakpoints resolve and hit, including the
+//! Source-level breakpoints resolve and hit, including the
 //! multi-CU case and a loop-body breakpoint that fires once per iteration.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]

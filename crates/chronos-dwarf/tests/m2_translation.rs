@@ -1,4 +1,4 @@
-//! M2 acceptance: for both a PIE and a non-PIE build of the same source, the ELF
+//! For both a PIE and a non-PIE build of the same source, the ELF
 //! `e_entry` translated through the resolved load base lands inside an executable
 //! mapping of the live process.
 

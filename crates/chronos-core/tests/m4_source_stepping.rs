@@ -1,4 +1,4 @@
-//! M4 source-level `step`/`next` semantics.
+//! Source-level `step`/`next` semantics.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 

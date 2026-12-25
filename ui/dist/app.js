@@ -4,7 +4,7 @@
  * source). Talks to the chronos-server JSON API described in docs/UI_API.md:
  * REST for reads and commands, a WebSocket for state pushes.
  *
- * Three rules keep the display truthful:
+ * Three rules keep the display in step with the engine:
  *
  * 1. Every state the server acknowledges carries a sequence number (`seq`).
  *    A state is applied only if its seq is higher than the one on screen, so

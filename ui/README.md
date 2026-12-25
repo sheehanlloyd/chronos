@@ -27,7 +27,7 @@ The printed URL ends in `?token=...`. The page reads the session token from
 there and sends it with every API call; without it the page shows a notice
 and loads nothing. The token is never stored in a cookie.
 
-How the page stays truthful:
+How the page stays in step with the engine:
 
 - Every state from the server has a sequence number. The page applies a state
   only if it is newer than the one on screen, and uses stack / variable /

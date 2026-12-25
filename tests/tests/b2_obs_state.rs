@@ -3,7 +3,7 @@
 //! the program must all tell the same story.
 //!
 //! The debugger-side half (record the fixture, stop at each point and
-//! compare) builds on the same table once the engine API is available.
+//! compare) is in `b2_obs_state_engine.rs` and uses the same table.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

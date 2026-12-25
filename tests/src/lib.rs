@@ -7,8 +7,7 @@
 //!   can never wedge the suite.
 //! - [`LeakCheck`] snapshots this process's children before a test and
 //!   asserts an empty delta afterwards, killing and reporting any leaked
-//!   pids (SPEC §6: "after every integration test, assert no orphaned
-//!   checkpoint processes and no surviving target processes").
+//!   pids: no test may leave a checkpoint or target process behind.
 //! - [`aarch64_linux_only!`] skips a test with a clear message on any
 //!   platform other than aarch64-linux.
 //! - [`workspace_root`], [`chronos_binary`], [`example_fixture`] and

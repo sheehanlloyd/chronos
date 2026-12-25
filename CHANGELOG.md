@@ -1,0 +1,57 @@
+# Changelog
+
+## Unreleased
+
+Changes since commit `e91fbd7`.
+
+### Engine
+
+- A seek, step or continue reports a new position after the replay has
+  reached it and its registers match the recording. A failed move leaves the
+  session where it was.
+- A seek outside the recording is an error.
+- A recording that runs to the program's exit ends in a final point that
+  carries the exit code.
+- Signal delivery, thread or process creation and `exec` stop a recording
+  with a typed `Unsupported` error that names the event.
+- Checkpoints are direct children of the debugger and are killed and reaped
+  by their owner.
+- Step budget, deadline, cancellation and checkpoint cap are recording
+  options.
+- The engine owns breakpoints, by line and by symbol. Line stepping, `next`
+  and continue in both directions are decided from the recorded trace and
+  reached with one seek.
+- `verify` checks every recorded point with one attempt each, checkpoint
+  steps included.
+- `print` reads file-scope variables.
+
+### Tests
+
+- Strict replay test over every example that records.
+- `examples/obs_state.c` with a committed table of expected variable,
+  register and flag values, checked through the recorder.
+- The program generator has a compile-and-run lane and a record-and-replay
+  lane, plus runs with deliberate defects that must be reported.
+- Benchmark harness with short and long example programs.
+- Tests for seek results, unsupported events, budgets, process cleanup and
+  breakpoints.
+
+### CLI and web UI
+
+- The REPL and the web UI share one session type and report the same step,
+  PC, line and values.
+- The web server binds to loopback, requires a per-launch token, checks
+  `Host` and `Origin`, and serves source files by id from a fixed list.
+- Session states `initializing`, `stopped`, `exited` and `failed`; every
+  state carries a sequence number.
+- Building for a target other than AArch64 Linux stops with a message that
+  says what is needed.
+
+### Docs and build
+
+- README built around a recorded reverse session.
+- New: `docs/ENGINE_CONTRACT.md`, `docs/EVIDENCE.md`, `docs/REPRODUCE.md`.
+  `docs/UI_API.md` covers access rules, source ids and error codes.
+- Rust pinned to 1.97.0; every cargo command uses `--locked`.
+- `make verify` is a list of named lanes with one log each; CI runs the same
+  lanes and keeps the logs.

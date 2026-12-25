@@ -4,7 +4,7 @@
 //! Built in two passes per compilation unit — first every type DIE, then the
 //! subprogram tree with lexical-block scoping — so that a variable's `DW_AT_type`
 //! reference always resolves. Locations are kept as raw DWARF expression bytes (or
-//! a location-list offset) for the M5 evaluator; nothing here evaluates them.
+//! a location-list offset) for the evaluator in `chronos-core`; nothing here evaluates them.
 
 use crate::dwarf::{with_dwarf, Reader};
 use crate::elf::ElfImage;

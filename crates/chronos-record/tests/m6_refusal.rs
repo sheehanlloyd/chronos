@@ -1,4 +1,4 @@
-//! Refuse-to-record tests (SPEC §6.4). Chronos must decline to record a target
+//! Refuse-to-record tests. Chronos must decline to record a target
 //! whose nondeterminism it cannot replay faithfully — naming why — rather than
 //! silently producing a recording that diverges on replay. The two examples that
 //! exercise unhandled nondeterminism (`clock_reader` via the vDSO clock, `file_io`

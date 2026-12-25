@@ -46,7 +46,7 @@ impl AddressTranslator {
 /// Resolve the load base for `elf` as loaded in process `pid`.
 ///
 /// For a PIE (ET_DYN) the base is `AT_ENTRY` from the auxiliary vector minus the
-/// ELF `e_entry` — more robust than parsing maps, per SPEC §5 M2. For a non-PIE
+/// ELF `e_entry`, which does not depend on the layout of the maps file. For a non-PIE
 /// (ET_EXEC) the base is `0`. In both cases the maps are read as a cross-check and
 /// both values are logged.
 pub fn resolve_load_base(pid: Pid, elf: &ElfImage) -> Result<AddressTranslator> {

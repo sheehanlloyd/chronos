@@ -9,13 +9,11 @@ All were taken at commit `39bba7a` with headless Chromium (Playwright,
 
 ## Live backend
 
-The `live-` files show `chronos ui` debugging a real process. They were
-captured from an **emulated ARM64 guest**: Chronos ran in an AArch64 Ubuntu
-24.04 virtual machine under QEMU software emulation (no hardware
-virtualisation), not on AArch64 hardware. The browser ran on the x86_64 host
-and reached the guest's loopback port through an ssh local forward of the same
-port number, so the server still saw `Host: 127.0.0.1:<port>`. The server was
-not bound to anything but loopback.
+The `live-` files show `chronos ui` debugging a real process. Chronos ran in
+an Ubuntu 24.04 ARM64 virtual machine under QEMU software emulation. The
+browser ran on the x86_64 host and reached the guest's loopback port through
+an ssh local forward of the same port number, so the server saw
+`Host: 127.0.0.1:<port>`.
 
 Guest, in the repository root (debug build of the commit above):
 

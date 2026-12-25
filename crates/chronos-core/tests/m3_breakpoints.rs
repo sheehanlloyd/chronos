@@ -1,4 +1,4 @@
-//! M3 acceptance: software breakpoints and stepping with AArch64 semantics.
+//! Software breakpoints and stepping with AArch64 semantics.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 

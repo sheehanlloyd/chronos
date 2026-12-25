@@ -3,7 +3,7 @@
 //!
 //! This crate is deliberately free of any process or `ptrace` dependency. Every
 //! piece of AArch64-specific reasoning that can be expressed and tested without a
-//! live inferior lives here, so that the architecture logic is reviewable in one
+//! live inferior lives here, so that the architecture logic is in one
 //! place and unit-testable in isolation. `chronos-ptrace` builds on these types
 //! to talk to a real process.
 //!

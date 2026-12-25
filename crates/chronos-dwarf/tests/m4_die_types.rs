@@ -1,4 +1,4 @@
-//! M4 DIE-index and type-model tests against committed fixtures.
+//! DIE-index and type-model tests against committed fixtures.
 
 use chronos_dwarf::types::{Encoding, Type};
 use chronos_dwarf::{DwarfInfo, ElfImage};

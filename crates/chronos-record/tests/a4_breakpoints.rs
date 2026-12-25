@@ -1,4 +1,4 @@
-//! A4: source identity and breakpoint semantics.
+//! Source identity and breakpoint semantics.
 //!
 //! Source identity is (file, line), so moving between two files at the same line
 //! number is a stop. `reverse_next`/`forward_next` do not stop inside callees.

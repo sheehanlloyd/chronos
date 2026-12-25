@@ -7,7 +7,7 @@ test suite or CI. "Confirms SPEC" refers to the original design document
 (`SPEC.md`). Two conclusions below did not carry through to what ships:
 spike 6 (file offsets can be restored) and spike 7 (the vDSO can be patched)
 describe mechanisms that were shown possible and are **not implemented**;
-targets that need them are refused or unsupported. See `docs/STATUS.md`.
+targets that need them are refused or unsupported. See `docs/REPLAY.md`.
 
 Facts Chronos relies on were checked against this kernel before the debugger
 itself was written. Early checks were small throwaway C programs; the gimli

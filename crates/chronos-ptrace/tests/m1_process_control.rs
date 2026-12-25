@@ -1,4 +1,4 @@
-//! M1 acceptance: launch a real target, read the full AArch64 register file at the
+//! Launch a real target, read the full AArch64 register file at the
 //! entry stop, assert the PC lies inside an executable mapping, and run to exit.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]

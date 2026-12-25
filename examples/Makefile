@@ -1,4 +1,5 @@
-# C fixtures used by the tests, the README session and the evidence tooling.
+# C fixtures used by the tests, the README session, the program generator
+# and the benchmark.
 # CFLAGS below are the build flags Chronos supports for a target: debug info,
 # no optimisation, frame pointers, no pointer authentication. Run on AArch64
 # Linux; the tests expect the binaries in examples/build/.

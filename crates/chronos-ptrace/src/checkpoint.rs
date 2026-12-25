@@ -1,5 +1,5 @@
 //! Syscall injection: checkpoint creation via `clone`, and general syscall
-//! injection (used to re-seek file descriptors on a restored checkpoint).
+//! injection.
 //!
 //! There is no `fork` syscall on AArch64, so Chronos injects a `clone` into the
 //! target itself: patch an `SVC #0` at the current PC, set `x8`/`x0..` for the

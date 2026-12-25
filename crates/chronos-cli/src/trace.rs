@@ -1,4 +1,4 @@
-//! Structured tracing setup (SPEC §4). Chronos's dominant failure mode is silent
+//! Structured tracing setup. Chronos's dominant failure mode is silent
 //! wrongness in ptrace work, so tracing is initialised before any debugger action.
 //!
 //! Verbosity is controlled by `CHRONOS_LOG` (an `env_logger`/`tracing`-style

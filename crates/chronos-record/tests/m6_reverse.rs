@@ -1,4 +1,4 @@
-//! M6 acceptance: reverse execution and replay fidelity against the examples.
+//! Reverse execution and replay fidelity against the examples.
 //!
 //! Recording is bounded to each program's own code (stopping at the final
 //! `printf`) so the run does not single-step through libc teardown; all the

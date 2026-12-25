@@ -1,4 +1,4 @@
-//! M5 acceptance (part 2): variable inspection — `print` in a chosen frame, and
+//! Variable inspection — `print` in a chosen frame, and
 //! reading a struct through a pointer.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]

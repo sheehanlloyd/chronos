@@ -5,9 +5,8 @@
 > It is not maintained and nothing below this box has been corrected. For
 > current behaviour read [README.md](README.md),
 > [docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md),
-> [docs/UI_API.md](docs/UI_API.md), [docs/REPLAY.md](docs/REPLAY.md) and
-> [docs/STATUS.md](docs/STATUS.md). Where this document and those disagree,
-> those are right.
+> [docs/UI_API.md](docs/UI_API.md) and [docs/REPLAY.md](docs/REPLAY.md).
+> Where this document and those disagree, those are right.
 
 ## Where shipping behaviour differs from this document
 
@@ -24,16 +23,16 @@
 | §6.3 | Output to stdout/stderr suppressed during replay | Not suppressed; output is written again when a replay passes the write | [docs/REPLAY.md](docs/REPLAY.md) |
 | §6.4 table | Syscall results and kernel-written memory recorded and replayed | Not recorded | [docs/REPLAY.md](docs/REPLAY.md) |
 | §6.4 | `MRS` timer reads patched with `BRK` after a static scan | Detected by decoding each instruction while single-stepping; value injected after the step | [docs/REPLAY.md](docs/REPLAY.md) |
-| §6.4 | vDSO entry points patched with `BRK` | Not implemented. Targets importing a listed clock function are refused (the fallback this document allows) | [docs/STATUS.md](docs/STATUS.md) |
-| §6.4 | Asynchronous signals recorded and re-delivered | Not implemented. Any signal delivery in the recorded region stops the recording | [docs/STATUS.md](docs/STATUS.md) |
-| §6.4 | `MAP_SHARED` detected and rejected | Not detected | [docs/STATUS.md](docs/STATUS.md) |
-| §6.4 | File offsets recorded and restored | Not implemented. Targets importing a listed input function are refused | [docs/STATUS.md](docs/STATUS.md) |
+| §6.4 | vDSO entry points patched with `BRK` | Not implemented. Targets importing a listed clock function are refused (the fallback this document allows) | [docs/REPLAY.md](docs/REPLAY.md#supported-targets) |
+| §6.4 | Asynchronous signals recorded and re-delivered | Not implemented. Any signal delivery in the recorded region stops the recording | [docs/REPLAY.md](docs/REPLAY.md#supported-targets) |
+| §6.4 | `MAP_SHARED` detected and rejected | Not detected | [docs/REPLAY.md](docs/REPLAY.md#supported-targets) |
+| §6.4 | File offsets recorded and restored | Not implemented. Targets importing a listed input function are refused | [docs/REPLAY.md](docs/REPLAY.md#supported-targets) |
 | §6.5 | Reverse-continue replays from a checkpoint to find breakpoint hits; breakpoints are patched instructions | Hits are found in the recorded PC of every step, then one seek; nothing is patched in a recording | [docs/ENGINE_CONTRACT.md §5](docs/ENGINE_CONTRACT.md#5-breakpoints) |
-| §6.5 acceptance | `file_io` and `clock_reader` replay | Both are refused; the tests check the refusal | [docs/STATUS.md](docs/STATUS.md) |
+| §6.5 acceptance | `file_io` and `clock_reader` replay | Both are refused; the tests check the refusal | [docs/REPLAY.md](docs/REPLAY.md#supported-targets) |
 | §5 M7 | Demo on `use_after_free` from a release binary | The documented session uses `loop_counter`; the UI needs the tokenized URL the launcher prints | [README.md](README.md), [docs/UI_API.md](docs/UI_API.md) |
 | §6 "Replay-fidelity harness" | Registers plus a hash of writable memory, compared at checkpoints and syscall boundaries; "the headline artifact" | Registers only (x0–x30, SP, PC, NZCV), compared at the target of every move and, under `verify`, at every recorded point. Memory is not compared | [docs/ENGINE_CONTRACT.md §2, §8](docs/ENGINE_CONTRACT.md#8-verification) |
 | §6 "Fuzzing harness" | One fuzzer running generated programs through the replay check | Two lanes: a compile/run smoke lane that does not replay, and a replay lane over a narrow class of generated programs | [docs/EVIDENCE.md](docs/EVIDENCE.md) |
-| §6 | `make verify` = fmt, clippy, tests, replay fidelity, 60 s fuzz | Named lanes; see the README | [README.md](README.md#verifying) |
+| §6 | `make verify` = fmt, clippy, tests, replay fidelity, 60 s fuzz | Named lanes; see the README | [README.md](README.md#testing) |
 | §0, §8, §9 | "Every README claim must be backed by a test"; the verification checklist | An aim of the design, not a statement about the result. What has actually been run is listed in the evidence page | [docs/EVIDENCE.md](docs/EVIDENCE.md) |
 | §7 | No function over ~60 lines; unsafe nowhere outside `chronos-ptrace` | Not enforced or checked. Among the debugger crates unsafe is confined to `chronos-ptrace`; test support and the benchmark harness also use it | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 
