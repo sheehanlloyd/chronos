@@ -3,7 +3,7 @@
 
 use crate::format::format_registers;
 use anyhow::{anyhow, Context, Result};
-use chronos_record::Recorder;
+use chronos_record::{ContinueOutcome, Recorder};
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 
@@ -58,15 +58,14 @@ fn dispatch(rec: &mut Recorder, line: &str) -> Result<()> {
             print_where(rec);
         }
         "reverse-continue" | "rc" => {
-            if rec.reverse_continue()? {
-                print_where(rec);
-            } else {
-                println!("no earlier breakpoint; at the start of history");
+            match rec.reverse_continue()? {
+                ContinueOutcome::Breakpoint { .. } => {}
+                _ => println!("no earlier breakpoint; at the start of history"),
             }
+            print_where(rec);
         }
         "stepi" | "si" => {
-            let s = rec.current_step();
-            rec.seek((s + 1).min(rec.total_steps()))?;
+            rec.stepi()?;
             print_where(rec);
         }
         "step" | "s" | "next" | "n" => {
@@ -92,8 +91,8 @@ fn dispatch(rec: &mut Recorder, line: &str) -> Result<()> {
                 .and_then(|s| s.rsplit_once(':'))
                 .and_then(|(f, l)| l.parse::<u64>().ok().map(|n| (f.to_string(), n)))
                 .ok_or_else(|| anyhow!("usage: break file.c:line"))?;
-            let addr = rec.add_reverse_breakpoint(&file, l)?;
-            println!("reverse breakpoint at {addr} ({file}:{l})");
+            let id = rec.add_breakpoint(&file, l)?;
+            println!("breakpoint {id} at {file}:{l}");
         }
         "print" | "p" => {
             let expr = rest.join(" ");
@@ -103,7 +102,7 @@ fn dispatch(rec: &mut Recorder, line: &str) -> Result<()> {
             println!("{}", rec.print(&expr)?);
         }
         "backtrace" | "bt" => {
-            for f in rec.inferior().backtrace()? {
+            for f in rec.inferior()?.backtrace()? {
                 let func = f.function.as_deref().unwrap_or("??");
                 let loc = match (&f.file, f.line) {
                     (Some(file), Some(line)) => format!(" at {file}:{line}"),
@@ -112,7 +111,7 @@ fn dispatch(rec: &mut Recorder, line: &str) -> Result<()> {
                 println!("  #{} {} {func}{loc}", f.index, f.pc);
             }
         }
-        "registers" | "regs" => println!("{}", format_registers(&rec.inferior().registers()?)),
+        "registers" | "regs" => println!("{}", format_registers(&rec.inferior()?.registers()?)),
         "where" | "w" => print_where(rec),
         "fidelity" => match rec.verify_fidelity(7)? {
             None => println!("replay fidelity verified: every sampled point matches"),
@@ -126,10 +125,9 @@ fn dispatch(rec: &mut Recorder, line: &str) -> Result<()> {
 fn print_where(rec: &Recorder) {
     let step = rec.current_step();
     let total = rec.total_steps();
-    let loc = rec.inferior().pc().ok().and_then(|pc| {
-        rec.inferior()
-            .source_at(pc)
-            .map(|r| (pc, r.file.clone(), r.line))
+    let loc = rec.inferior().ok().and_then(|inf| {
+        let pc = inf.pc().ok()?;
+        inf.source_at(pc).map(|r| (pc, r.file.clone(), r.line))
     });
     match loc {
         Some((pc, file, line)) => {

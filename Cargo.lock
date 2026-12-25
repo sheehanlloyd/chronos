@@ -285,6 +285,7 @@ dependencies = [
  "chronos-core",
  "chronos-dwarf",
  "chronos-ptrace",
+ "libc",
  "proptest",
  "thiserror",
  "tracing",

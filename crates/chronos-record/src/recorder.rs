@@ -1,26 +1,48 @@
 //! The recording and reverse-execution engine.
 //!
-//! Recording single-steps the target from `main` to exit, counting instructions
-//! (the execution-point clock), taking checkpoints (forked snapshots) at intervals,
-//! and recording each generic-timer `MRS` value. Reverse operations reconstruct an
-//! earlier point by re-forking the nearest checkpoint and single-stepping forward
-//! to it, re-injecting the recorded `MRS` values so the replay is faithful. Because
-//! checkpoints are real forked processes, deterministic syscalls (`brk`, `mmap`
-//! with ASLR disabled) reproduce their effects by simply re-executing — see
-//! `docs/REPLAY.md` for the full determinism argument and its limits.
+//! Recording single-steps the target from `main` to a stop location or to exit,
+//! counting instructions (the execution-point clock), taking checkpoints (cloned
+//! snapshots) at intervals, and keeping for every step the registers the first
+//! run had there. Every later position is reached by cloning the nearest
+//! checkpoint and single-stepping the clone forward, re-injecting recorded timer
+//! values on the way.
+//!
+//! Three rules hold everywhere in this module:
+//!
+//! 1. **A step is a completed instruction or it is an error.** Recording and
+//!    replay classify the stop after every single-step. Anything other than a
+//!    completed step — a signal about to be delivered, a clone/fork/exec event,
+//!    an unknown trap — is reported as [`RecordError::Unsupported`]; the step
+//!    counter never advances past something that was not an instruction.
+//! 2. **A position is published only after it was reached and checked.** A seek
+//!    builds a candidate process, validates every replay step, compares the
+//!    candidate's registers with the ones recorded at the target step, and only
+//!    then replaces the session's live process. On any failure the candidate is
+//!    killed and reaped and the session stays where it was.
+//! 3. **Every process is owned.** Checkpoints, candidates and the live process
+//!    are [`Tracee`] handles that kill and reap on drop, and all of them are
+//!    direct children of the debugger, so nothing outlives the session as a
+//!    zombie.
+//!
+//! `docs/ENGINE_CONTRACT.md` states the full contract.
 
-use crate::error::{RecordError, Result};
+use crate::error::{RecordError, Result, UnsupportedEvent};
+use crate::observe::{
+    BoundaryClass, FidelityReport, Mismatch, Observation, VerifyMode, VerifyOptions,
+};
+use crate::options::{CancelToken, FaultPlan, ObservationMode, RecordOptions, RecordStats};
 use chronos_arch::encoding::decode_mrs_timer;
-use chronos_arch::{ModuleAddr, VirtAddr};
-use chronos_core::{Inferior, StopReason};
-use chronos_ptrace::Tracee;
-use std::collections::HashMap;
+use chronos_arch::{ModuleAddr, UserRegs, VirtAddr};
+use chronos_core::{step_tracee, BreakpointId, Inferior, StopReason};
+use chronos_dwarf::{CfaRule, LineRow, LineTable};
+use chronos_ptrace::{PtraceEvent, Tracee};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::Instant;
 
 /// Time functions whose glibc implementation is served by the vDSO, which reads
-/// the kernel timekeeping (`vvar`) page via ordinary loads. Chronos catches the
-/// vDSO's `CNTVCT` read while single-stepping, but not those `vvar` loads (they are
-/// not `MRS` instructions and change over real time), so such recordings diverge on
-/// replay. Detecting these imports lets Chronos refuse rather than mis-record.
+/// the kernel timekeeping (`vvar`) page with ordinary loads. Those loads are not
+/// `MRS` instructions and change over real time, so a recording that uses them
+/// diverges on replay.
 const VDSO_TIME_FNS: &[&str] = &[
     "clock_gettime",
     "clock_gettime64",
@@ -30,10 +52,9 @@ const VDSO_TIME_FNS: &[&str] = &[
     "time",
 ];
 
-/// Input functions whose nondeterminism Chronos cannot isolate across a checkpoint
-/// fork: file reads (the checkpoint shares the file-description offset with the
-/// parent) and other external input. Replaying re-executes these against a
-/// different offset / different data, so recordings that use them diverge.
+/// Input functions whose result cannot be reproduced from a checkpoint: file
+/// reads (a checkpoint shares the file offset with the process it was cloned
+/// from) and other external input (not recorded at all).
 const UNISOLABLE_INPUT_FNS: &[&str] = &[
     "fgets",
     "fread",
@@ -54,97 +75,507 @@ const UNISOLABLE_INPUT_FNS: &[&str] = &[
     "scanf",
 ];
 
-/// Refuse to record a target that imports a function Chronos cannot replay
-/// faithfully, naming exactly why (SPEC §6.4: never silently produce an unfaithful
-/// recording). Direct `MRS` counter reads (e.g. inline `mrs xN, cntvct_el0`) are
-/// *not* refused — those are handled by record-and-inject and use no import.
+/// Refuse to record a target that imports a function from the two lists above.
+///
+/// This is a pre-flight check against a fixed list of named imports that are
+/// known to break replay. It is not a sandbox and not a proof of determinism: a
+/// target can reach the same kernel services through a raw `svc`, through a
+/// function that is not on the list, or through a library that makes the call on
+/// its behalf, and this check will not notice. What happens *during* recording is
+/// policed separately, step by step (see [`judge_step`]).
 fn refuse_if_unrecordable(elf: &chronos_dwarf::ElfImage) -> Result<()> {
     let imports = elf.imported_functions()?;
     let first_of = |set: &[&str]| -> Option<String> {
         imports.iter().find(|i| set.contains(&i.as_str())).cloned()
     };
+    const SCOPE: &str = "This check is a list of named imports known to break replay; it is not a \
+                         sandbox, and passing it does not prove a target is deterministic.";
     if let Some(f) = first_of(VDSO_TIME_FNS) {
         return Err(RecordError::Refused(format!(
-            "target imports `{f}`: its vDSO clock path reads the kernel timekeeping (vvar) page, \
-             which Chronos cannot replay faithfully. Refusing to record rather than producing a \
-             recording that would diverge on replay. vDSO clock replay is unsupported (see docs/REPLAY.md); \
-             direct `mrs` counter reads are supported."
+            "target imports `{f}`, which is on the list of calls Chronos cannot replay: glibc serves \
+             it from the vDSO, which reads the kernel timekeeping (vvar) page, and those reads are \
+             not recorded, so the replayed value would differ. Direct `mrs` counter reads are \
+             supported. {SCOPE}"
         )));
     }
     if let Some(f) = first_of(UNISOLABLE_INPUT_FNS) {
         return Err(RecordError::Refused(format!(
-            "target imports `{f}`: it reads input whose nondeterminism Chronos cannot isolate across a \
-             checkpoint fork (file offsets are shared across the fork; external input is not recorded). \
-             Refusing to record rather than producing a recording that would diverge on replay. \
-             File-read and external-input replay is unsupported (see docs/REPLAY.md)."
+            "target imports `{f}`, which is on the list of calls Chronos cannot replay: it reads \
+             input that a checkpoint does not capture (a checkpoint shares file offsets with the \
+             process it was cloned from, and external input is not recorded), so a replay would \
+             read different data. {SCOPE}"
         )));
     }
     Ok(())
 }
 
-/// A recorded checkpoint: a stopped forked process at a known execution point.
+/// `si_code` of the trap the kernel raises when a single-stepped system call
+/// returns. AArch64 reports the step over an `svc` through the generic
+/// syscall-exit path, which sends `SIGTRAP` with `SI_USER` rather than the
+/// `TRAP_TRACE` used for ordinary instructions.
+const SI_USER: i32 = 0;
+
+/// Whether `word` is an `svc` instruction (any immediate).
+const fn is_svc(word: u32) -> bool {
+    (word & 0xFFE0_001F) == 0xD400_0001
+}
+
+/// The verdict on the stop that followed one single-step.
+enum StepKind {
+    /// Exactly one instruction completed.
+    Completed,
+    /// The instruction was an exit system call; the process is gone.
+    Exited(i32),
+    /// Something else happened; the step does not count.
+    Rejected(UnsupportedEvent, &'static str),
+}
+
+/// Decide what the stop after a single-step means.
+///
+/// A completed step is a `SIGTRAP` the kernel attributes to single-stepping
+/// (`TRAP_TRACE`), or — only when the stepped instruction was an `svc` — the
+/// `SI_USER` trap raised on return from the system call. A system call is
+/// therefore one step: the kernel runs it to completion inside the step. Its
+/// effects are not recorded; replay re-executes it.
+fn judge_step(stop: StopReason, stepped_svc: bool) -> StepKind {
+    match stop {
+        StopReason::SingleStep => StepKind::Completed,
+        StopReason::UnknownTrap { si_code } if stepped_svc && si_code == SI_USER => {
+            StepKind::Completed
+        }
+        StopReason::Exited { code } => StepKind::Exited(code),
+        StopReason::Terminated { signal } => StepKind::Rejected(
+            UnsupportedEvent::Killed(signal),
+            "The process being stepped no longer exists.",
+        ),
+        StopReason::Signal { signal } => StepKind::Rejected(
+            UnsupportedEvent::Signal(signal),
+            "Chronos does not record or replay signal delivery (handlers, or a fatal signal such \
+             as a crash), so it stops here instead of treating the signal as an instruction.",
+        ),
+        StopReason::PtraceEvent {
+            event: PtraceEvent::Clone | PtraceEvent::Fork | PtraceEvent::Vfork,
+        } => StepKind::Rejected(
+            UnsupportedEvent::ProcessCreation,
+            "Chronos supports single-threaded, single-process targets only.",
+        ),
+        StopReason::PtraceEvent {
+            event: PtraceEvent::Exec,
+        } => StepKind::Rejected(
+            UnsupportedEvent::Exec,
+            "Chronos cannot follow a target into a new program image.",
+        ),
+        StopReason::PtraceEvent { .. } => StepKind::Rejected(
+            UnsupportedEvent::PtraceEvent,
+            "The step did not end as a completed instruction.",
+        ),
+        StopReason::SyscallStop => StepKind::Rejected(
+            UnsupportedEvent::SyscallStop,
+            "The step did not end as a completed instruction.",
+        ),
+        StopReason::Breakpoint { .. } => StepKind::Rejected(
+            UnsupportedEvent::Breakpoint,
+            "A `brk` in the target's own code raises a signal, which Chronos does not replay.",
+        ),
+        StopReason::HwBreakpoint => StepKind::Rejected(
+            UnsupportedEvent::HwBreakpoint,
+            "The step did not end as a completed instruction.",
+        ),
+        StopReason::UnknownTrap { si_code } => StepKind::Rejected(
+            UnsupportedEvent::UnknownTrap(si_code),
+            "The step did not end as a completed instruction.",
+        ),
+    }
+}
+
+/// A recorded checkpoint: a stopped cloned process at a known execution point.
 struct Checkpoint {
     step: u64,
     tracee: Tracee,
 }
 
+/// The always-kept part of a step's first-run state.
+#[derive(Clone, Copy)]
+struct TracePoint {
+    pc: u64,
+    sp: u64,
+    fp: u64,
+    digest: u64,
+}
+
+/// How a recording ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingEnd {
+    /// Execution reached the requested stop location; the final point is live.
+    StopLocation,
+    /// The target exited; the final point is a terminal point with no live state.
+    Exited {
+        /// The exit status.
+        code: i32,
+    },
+}
+
+/// Where the session is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    /// At a point with a live process: registers and memory can be read.
+    Live {
+        /// The execution point.
+        step: u64,
+    },
+    /// At the terminal point of a recording that ended with the target exiting.
+    /// There is no process here; state reads return
+    /// [`RecordError::NoLiveState`].
+    Exited {
+        /// The execution point (always the final step).
+        step: u64,
+        /// The recorded exit status.
+        code: i32,
+    },
+}
+
+/// The result of a step-like move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// The session moved to `step`.
+    Moved {
+        /// The new execution point.
+        step: u64,
+    },
+    /// There was nothing earlier to stop at. The session is at step 0 (it was
+    /// moved there if it was not there already).
+    StartOfHistory,
+    /// There was nothing later to stop at. The session is at the final step (it
+    /// was moved there if it was not there already).
+    EndOfRecording,
+}
+
+/// The result of a continue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContinueOutcome {
+    /// Stopped at a breakpoint: the PC at `step` is one of its addresses, i.e.
+    /// the source line is about to execute.
+    Breakpoint {
+        /// The breakpoint that stopped execution (the lowest id if several match).
+        id: BreakpointId,
+        /// The execution point of the hit; the session is now there.
+        step: u64,
+    },
+    /// No breakpoint was hit going backward. The session is at step 0.
+    StartOfHistory,
+    /// No breakpoint was hit going forward. The session is at the final step.
+    EndOfRecording,
+}
+
+/// A breakpoint as the engine holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BreakpointInfo {
+    /// Stable id, never reused within a session.
+    pub id: BreakpointId,
+    /// The source file, as its path is written in the debug information.
+    pub file: String,
+    /// The line the breakpoint is on. This is the requested line, or the next
+    /// line in the file that has code when the requested one has none.
+    pub line: u64,
+    /// Every address the breakpoint covers (see [`Recorder::add_breakpoint`]).
+    pub addrs: Vec<VirtAddr>,
+    /// How many recorded execution points have their PC at one of `addrs`, over
+    /// the whole recording.
+    pub hits: u64,
+}
+
+/// Everything recorded about the first run that replay needs.
+struct Tape {
+    /// Step → (destination register, recorded timer value).
+    mrs: HashMap<u64, (u8, u64)>,
+    /// Steps whose instruction was an `svc`.
+    svc_steps: HashSet<u64>,
+    /// Per-step PC/SP/FP/digest. Index = step; live points only.
+    trace: Vec<TracePoint>,
+    /// Complete observations for a prefix of the steps.
+    full: Vec<Observation>,
+    total_steps: u64,
+    end: RecordingEnd,
+}
+
+impl Tape {
+    fn push_point(&mut self, obs: Observation, budget_bytes: usize) {
+        self.trace.push(TracePoint {
+            pc: obs.pc,
+            sp: obs.sp,
+            fp: obs.regs[29],
+            digest: obs.digest(),
+        });
+        let complete = self.full.len() as u64 == obs.step;
+        let fits = (self.full.len() + 1) * std::mem::size_of::<Observation>() <= budget_bytes;
+        if complete && fits {
+            self.full.push(obs);
+        }
+    }
+
+    /// The fields in which `actual` differs from the first run at its step.
+    fn compare(&self, actual: &Observation) -> Vec<(String, u64, u64)> {
+        if let Some(expected) = self.full.get(actual.step as usize) {
+            return expected.diff(actual);
+        }
+        match self.trace.get(actual.step as usize) {
+            Some(t) if t.digest == actual.digest() => Vec::new(),
+            Some(t) => vec![("digest".to_string(), t.digest, actual.digest())],
+            None => vec![("digest".to_string(), 0, actual.digest())],
+        }
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        match self.end {
+            RecordingEnd::Exited { code } => Some(code),
+            RecordingEnd::StopLocation => None,
+        }
+    }
+}
+
+/// Active test faults, with a use count per plan.
+#[derive(Default)]
+struct Faults {
+    plans: Vec<(FaultPlan, u32)>,
+}
+
+impl Faults {
+    fn any(&self, pred: impl Fn(&FaultPlan) -> bool) -> bool {
+        self.plans.iter().any(|(p, _)| pred(p))
+    }
+
+    fn kill_at(&self, g: u64) -> bool {
+        self.any(|p| matches!(p, FaultPlan::KillReplayAt { step } if *step == g))
+    }
+
+    fn interrupt_at(&self, g: u64) -> bool {
+        self.any(|p| matches!(p, FaultPlan::InterruptReplayAt { step } if *step == g))
+    }
+
+    fn fail_read_at(&self, s: u64) -> bool {
+        self.any(|p| matches!(p, FaultPlan::FailReadAt { step } if *step == s))
+    }
+
+    fn fail_checkpoint_at(&self, s: u64) -> bool {
+        self.any(|p| matches!(p, FaultPlan::FailCheckpointAt { step } if *step == s))
+    }
+
+    fn perturb(&mut self, obs: &mut Observation) {
+        for (plan, used) in &mut self.plans {
+            if let FaultPlan::PerturbRegister { step, attempts, .. } = plan {
+                if *step == obs.step && attempts.map(|m| *used < m).unwrap_or(true) {
+                    *used += 1;
+                    obs.perturb(plan);
+                }
+            }
+        }
+    }
+}
+
+/// Read the observed state at `step` through `read`, applying test faults.
+fn acquire<E: Into<RecordError>>(
+    read: impl FnOnce() -> std::result::Result<UserRegs, E>,
+    step: u64,
+    faults: &mut Faults,
+) -> Result<Observation> {
+    if faults.fail_read_at(step) {
+        return Err(RecordError::Injected(format!(
+            "state read at step {step} failed"
+        )));
+    }
+    let regs = read().map_err(Into::into)?;
+    let mut obs = Observation::from_regs(step, &regs);
+    faults.perturb(&mut obs);
+    Ok(obs)
+}
+
+/// Kill and reap the process a clone/fork/vfork event just announced, so the
+/// rejected target does not leave a traced child behind.
+fn reap_spawned<E>(event_msg: std::result::Result<u64, E>) {
+    if let Ok(pid) = event_msg {
+        if pid > 0 && pid <= i32::MAX as u64 {
+            chronos_ptrace::kill_and_reap(chronos_arch::Pid(pid as i32));
+        }
+    }
+}
+
+/// A reconstructed execution point that has not been published.
+struct Candidate {
+    tracee: Tracee,
+    step: u64,
+    /// `Some(code)` when the candidate ran into the recorded exit.
+    exit: Option<i32>,
+}
+
+/// Execute replay step `g` (taking the candidate from point `g - 1` to `g`) and
+/// validate it. Returns `Some(code)` when the step was the recorded exit.
+fn replay_step(tracee: &mut Tracee, g: u64, tape: &Tape, faults: &Faults) -> Result<Option<i32>> {
+    let stop = if faults.kill_at(g) {
+        tracee.kill()?;
+        StopReason::Terminated {
+            signal: libc::SIGKILL,
+        }
+    } else {
+        let stop = step_tracee(tracee)?;
+        if faults.interrupt_at(g) && !stop.is_terminal() {
+            StopReason::Signal {
+                signal: libc::SIGSTOP,
+            }
+        } else {
+            stop
+        }
+    };
+    let recorded_exit = if g == tape.total_steps {
+        tape.exit_code()
+    } else {
+        None
+    };
+    match judge_step(stop, tape.svc_steps.contains(&g)) {
+        StepKind::Completed => {
+            if let Some(code) = recorded_exit {
+                return Err(RecordError::Divergence {
+                    step: g,
+                    detail: format!(
+                        "the recording ends here with exit status {code}, but the replay process \
+                         kept running"
+                    ),
+                });
+            }
+            if let Some((rt, val)) = tape.mrs.get(&g).copied() {
+                let mut regs = tracee.get_regs()?;
+                regs.set_x(rt as usize, val);
+                tracee.set_regs(&regs)?;
+            }
+            Ok(None)
+        }
+        StepKind::Exited(code) if recorded_exit == Some(code) => Ok(Some(code)),
+        StepKind::Exited(code) => {
+            Err(RecordError::Divergence {
+                step: g,
+                detail: match recorded_exit {
+                    Some(rec) => {
+                        format!("the replay process exited with status {code}, the recording with {rec}")
+                    }
+                    None => format!(
+                    "the replay process exited with status {code} where the recording kept running"
+                ),
+                },
+            })
+        }
+        StepKind::Rejected(UnsupportedEvent::Killed(signal), _) => Err(RecordError::Divergence {
+            step: g,
+            detail: format!("the replay process was killed by signal {signal}"),
+        }),
+        StepKind::Rejected(event, detail) => {
+            if event == UnsupportedEvent::ProcessCreation {
+                reap_spawned(tracee.event_msg());
+            }
+            Err(RecordError::Unsupported {
+                step: g,
+                event,
+                detail: detail.to_string(),
+            })
+        }
+    }
+}
+
+struct Bp {
+    id: BreakpointId,
+    file: String,
+    line: u64,
+    addrs: Vec<VirtAddr>,
+    hits: u64,
+}
+
 /// Owns a recorded target and supports reverse execution over it.
+///
+/// All calls on one `Recorder` must come from the thread that created it: the
+/// kernel ties a traced process to the thread that attached to it.
 pub struct Recorder {
     inf: Inferior,
     checkpoints: Vec<Checkpoint>,
-    /// Global step → (destination register, recorded timer value).
-    mrs_trace: HashMap<u64, (u8, u64)>,
-    total_steps: u64,
+    tape: Tape,
     cur_step: u64,
-    /// Virtual addresses that reverse-continue treats as breakpoints.
-    bp_addrs: Vec<VirtAddr>,
-    /// Per-step state digest captured during the original run (index = step).
-    step_digests: Vec<u64>,
-    interval: u64,
-    max_steps: u64,
+    breakpoints: Vec<Bp>,
+    next_bp_id: u32,
+    opts: RecordOptions,
+    faults: Faults,
+    checkpoint_cap_reached: bool,
 }
 
 impl Recorder {
-    /// Launch `program`, run to `main`, and record single-stepped to exit.
+    // ---- recording ---------------------------------------------------------
+
+    /// Launch `program`, run to `main`, and record single-stepped to exit, with
+    /// default options.
     ///
-    /// Note that recording to exit single-steps through libc teardown (including
-    /// `printf`), which is slow; [`Recorder::record_until`] bounds the recording to
-    /// the interesting computation and is what the tests and demos use.
+    /// Recording to exit single-steps through libc teardown, which is slow;
+    /// [`Recorder::record_until`] bounds the recording to the interesting part.
     pub fn record(program: &str, args: &[String]) -> Result<Recorder> {
-        Self::record_impl(program, args, &[])
+        Self::record_with(program, args, RecordOptions::default())
+    }
+
+    /// [`Recorder::record`] with explicit options.
+    pub fn record_with(program: &str, args: &[String], opts: RecordOptions) -> Result<Recorder> {
+        Self::record_impl(program, args, &[], opts)
     }
 
     /// Like [`Recorder::record`] but stops recording when execution first reaches
-    /// `file:line`. This keeps the recording bounded to the user's own code — the
-    /// interesting state is computed before the final `printf` — and avoids
-    /// single-stepping all of libc.
+    /// any instruction of `file:line` (or the target exits first), with default
+    /// options.
     pub fn record_until(program: &str, args: &[String], file: &str, line: u64) -> Result<Recorder> {
-        // Resolve the stop addresses before recording begins.
-        let elf = chronos_dwarf::ElfImage::load(program)?;
-        let lt = chronos_dwarf::LineTable::build(&elf)?;
-        let stop_modules = lt.addresses_for_line(file, line);
-        if stop_modules.is_empty() {
-            return Err(RecordError::Record(format!("no code at {file}:{line}")));
-        }
-        Self::record_impl(program, args, &stop_modules)
+        Self::record_until_with(program, args, file, line, RecordOptions::default())
     }
 
-    fn record_impl(program: &str, args: &[String], stop_modules: &[u64]) -> Result<Recorder> {
-        // Refuse to record targets whose nondeterminism cannot be replayed
-        // faithfully, rather than silently producing a divergent recording.
+    /// [`Recorder::record_until`] with explicit options.
+    pub fn record_until_with(
+        program: &str,
+        args: &[String],
+        file: &str,
+        line: u64,
+        opts: RecordOptions,
+    ) -> Result<Recorder> {
+        // Resolve the stop addresses before the target runs.
+        let elf = chronos_dwarf::ElfImage::load(program)?;
+        let lt = LineTable::build(&elf)?;
+        let stop_modules = lt.addresses_for_line(file, line);
+        if stop_modules.is_empty() {
+            return Err(RecordError::NoCodeAt {
+                file: file.to_string(),
+                line,
+            });
+        }
+        Self::record_impl(program, args, &stop_modules, opts)
+    }
+
+    fn record_impl(
+        program: &str,
+        args: &[String],
+        stop_modules: &[u64],
+        opts: RecordOptions,
+    ) -> Result<Recorder> {
+        if opts.checkpoint_interval == 0 || opts.max_checkpoints == 0 {
+            return Err(RecordError::Record(
+                "checkpoint_interval and max_checkpoints must both be at least 1".into(),
+            ));
+        }
         refuse_if_unrecordable(&chronos_dwarf::ElfImage::load(program)?)?;
 
+        // Launch-to-main is ordinary forward execution: a breakpoint at `main` and
+        // a continue. Nothing before `main` is recorded or policed step by step;
+        // whatever the loader and libc start-up did is simply part of the state
+        // the first checkpoint captures.
         let mut inf = Inferior::launch(program, args)?;
-        // Run to main, then remove the breakpoint so recording sees clean code.
         let (bp, _) = inf.set_breakpoint_function("main")?;
         match inf.resume()? {
             StopReason::Breakpoint { .. } => {}
             other => {
                 return Err(RecordError::Record(format!(
-                    "did not reach main: {other:?}"
+                    "the target did not reach main: {other:?}"
                 )))
             }
         }
+        // Remove the breakpoint so recording and every checkpoint see clean code.
         inf.remove_breakpoint(bp)?;
 
         let stop_addrs: Vec<VirtAddr> = stop_modules
@@ -155,79 +586,196 @@ impl Recorder {
         let mut rec = Recorder {
             inf,
             checkpoints: Vec::new(),
-            mrs_trace: HashMap::new(),
-            total_steps: 0,
+            tape: Tape {
+                mrs: HashMap::new(),
+                svc_steps: HashSet::new(),
+                trace: Vec::new(),
+                full: Vec::new(),
+                total_steps: 0,
+                end: RecordingEnd::StopLocation,
+            },
             cur_step: 0,
-            bp_addrs: Vec::new(),
-            step_digests: Vec::new(),
-            interval: 64,
-            max_steps: 5_000_000,
+            breakpoints: Vec::new(),
+            next_bp_id: 1,
+            faults: Faults {
+                plans: opts.faults.iter().cloned().map(|p| (p, 0)).collect(),
+            },
+            opts,
+            checkpoint_cap_reached: false,
         };
-        rec.checkpoint_here(0)?;
+        // On an error below `rec` is dropped, which kills and reaps the target and
+        // every checkpoint taken so far.
         rec.run_record(&stop_addrs)?;
         Ok(rec)
     }
 
     /// The single-step recording loop, stopping at exit or at any `stop_addrs`.
     fn run_record(&mut self, stop_addrs: &[VirtAddr]) -> Result<()> {
+        let started = Instant::now();
+        let budget = self.opts.observation_budget_bytes;
+        self.checkpoint_here(0)?;
+        let mut regs = self.inf.registers()?;
+        self.tape
+            .push_point(Observation::from_regs(0, &regs), budget);
         let mut cur = 0u64;
-        // Digest of the initial state (step 0).
-        self.step_digests.push(self.state_digest());
-        while self.inf.is_alive() {
-            // Stop if we have reached a requested stop address.
-            if !stop_addrs.is_empty() {
-                if let Ok(pc) = self.inf.pc() {
-                    if stop_addrs.contains(&pc) {
-                        break;
-                    }
+        let end = loop {
+            let pc = VirtAddr(regs.pc);
+            if stop_addrs.contains(&pc) {
+                break RecordingEnd::StopLocation;
+            }
+            if self.opts.cancel.take() {
+                return Err(RecordError::Cancelled);
+            }
+            if let Some(limit) = self.opts.deadline {
+                if started.elapsed() > limit {
+                    return Err(RecordError::DeadlineExceeded { limit, steps: cur });
                 }
             }
-            if cur >= self.max_steps {
-                return Err(RecordError::Record(format!(
-                    "recording exceeded {} steps",
-                    self.max_steps
-                )));
+            if cur >= self.opts.max_steps {
+                return Err(RecordError::StepBudgetExceeded {
+                    max_steps: self.opts.max_steps,
+                });
             }
-            let pc = self.inf.pc()?;
-            let mrs = decode_mrs_timer(self.read_word(pc)?);
+            let word = self.read_word(pc)?;
+            let step = cur + 1;
             let stop = self.inf.raw_step()?;
-            cur += 1;
-            if let Some((_reg, rt)) = mrs {
-                if let Ok(regs) = self.inf.registers() {
-                    if let Some(v) = regs.x(rt as usize) {
-                        self.mrs_trace.insert(cur, (rt, v));
+            match judge_step(stop, is_svc(word)) {
+                StepKind::Completed => {}
+                StepKind::Exited(code) => {
+                    cur = step;
+                    break RecordingEnd::Exited { code };
+                }
+                StepKind::Rejected(event, detail) => {
+                    if event == UnsupportedEvent::ProcessCreation {
+                        reap_spawned(self.inf.event_msg());
                     }
+                    return Err(RecordError::Unsupported {
+                        step,
+                        event,
+                        detail: detail.to_string(),
+                    });
                 }
             }
-            if stop.is_terminal() {
-                self.step_digests.push(self.state_digest());
-                break;
+            cur = step;
+            regs = self.inf.registers()?;
+            if is_svc(word) {
+                self.tape.svc_steps.insert(cur);
             }
-            self.step_digests.push(self.state_digest());
-            if cur.is_multiple_of(self.interval) && self.checkpoints.len() < 1024 {
-                self.checkpoint_here(cur)?;
+            if let Some((_, rt)) = decode_mrs_timer(word) {
+                // `rt == 31` is the zero register: nothing to record or inject.
+                if let Some(value) = regs.x(rt as usize) {
+                    self.tape.mrs.insert(cur, (rt, value));
+                }
             }
-        }
-        self.total_steps = cur;
+            self.tape
+                .push_point(Observation::from_regs(cur, &regs), budget);
+            if cur.is_multiple_of(self.opts.checkpoint_interval) {
+                if self.checkpoints.len() < self.opts.max_checkpoints {
+                    self.checkpoint_here(cur)?;
+                } else {
+                    self.checkpoint_cap_reached = true;
+                }
+            }
+        };
+        self.tape.total_steps = cur;
+        self.tape.end = end;
         self.cur_step = cur;
         tracing::info!(
             target: "chronos::record",
             total_steps = cur,
             checkpoints = self.checkpoints.len(),
-            timer_reads = self.mrs_trace.len(),
+            timer_reads = self.tape.mrs.len(),
+            ?end,
             "recording complete"
         );
         Ok(())
     }
 
-    /// Total recorded instruction count.
+    fn read_word(&self, pc: VirtAddr) -> Result<u32> {
+        let b = self.inf.read_mem_raw(pc, 4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn checkpoint_here(&mut self, step: u64) -> Result<()> {
+        if self.faults.fail_checkpoint_at(step) {
+            return Err(RecordError::Injected(format!(
+                "checkpoint at step {step} failed"
+            )));
+        }
+        let tracee = self.inf.fork_checkpoint()?;
+        self.checkpoints.push(Checkpoint { step, tracee });
+        Ok(())
+    }
+
+    // ---- facts about the recording -----------------------------------------
+
+    /// The final recorded step. Valid steps are `0..=total_steps()`.
     pub fn total_steps(&self) -> u64 {
-        self.total_steps
+        self.tape.total_steps
     }
 
     /// The current execution point (step ordinal).
     pub fn current_step(&self) -> u64 {
         self.cur_step
+    }
+
+    /// How the recording ended.
+    pub fn recording_end(&self) -> RecordingEnd {
+        self.tape.end
+    }
+
+    /// Where the session is, including whether there is live state there.
+    pub fn position(&self) -> Position {
+        match self.terminal_code() {
+            Some(code) => Position::Exited {
+                step: self.cur_step,
+                code,
+            },
+            None => Position::Live {
+                step: self.cur_step,
+            },
+        }
+    }
+
+    /// The exit status if the session is at the terminal point, else `None`.
+    fn terminal_code(&self) -> Option<i32> {
+        if self.cur_step == self.tape.total_steps {
+            self.tape.exit_code()
+        } else {
+            None
+        }
+    }
+
+    /// The options this recording was made with.
+    pub fn options(&self) -> &RecordOptions {
+        &self.opts
+    }
+
+    /// Facts about the recording.
+    pub fn stats(&self) -> RecordStats {
+        RecordStats {
+            total_steps: self.tape.total_steps,
+            checkpoints: self.checkpoints.len(),
+            checkpoint_cap_reached: self.checkpoint_cap_reached,
+            timer_reads: self.tape.mrs.len(),
+            syscall_steps: self.tape.svc_steps.len(),
+            observation_mode: self.observation_mode(),
+            trace_bytes: self.tape.trace.len() * std::mem::size_of::<TracePoint>()
+                + self.tape.full.len() * std::mem::size_of::<Observation>(),
+        }
+    }
+
+    /// Whether a checkpoint was due but skipped because
+    /// [`RecordOptions::max_checkpoints`] had been reached. When true, seeks past
+    /// the last checkpoint replay from it and take time in proportion to the
+    /// distance.
+    pub fn checkpoint_cap_reached(&self) -> bool {
+        self.checkpoint_cap_reached
+    }
+
+    /// A clone of the session's cancellation token.
+    pub fn cancel_token(&self) -> CancelToken {
+        self.opts.cancel.clone()
     }
 
     /// The number of checkpoints retained.
@@ -237,358 +785,829 @@ impl Recorder {
 
     /// The number of recorded generic-timer reads.
     pub fn timer_read_count(&self) -> usize {
-        self.mrs_trace.len()
+        self.tape.mrs.len()
     }
 
-    /// Read-only access to the positioned inferior (for `print`, `backtrace`, ...).
-    pub fn inferior(&self) -> &Inferior {
-        &self.inf
-    }
-
-    /// Register a reverse-continue breakpoint at a source line.
-    pub fn add_reverse_breakpoint(&mut self, file: &str, line: u64) -> Result<VirtAddr> {
-        let addrs = self.inf.line_table().addresses_for_line(file, line);
-        let module = addrs
-            .into_iter()
-            .min()
-            .ok_or_else(|| RecordError::Record(format!("no code at {file}:{line}")))?;
-        let virt = self.inf.translator().to_virt(ModuleAddr(module));
-        self.bp_addrs.push(virt);
-        Ok(virt)
-    }
-
-    /// Seek to an arbitrary recorded execution point (clamped to the recording),
-    /// reconstructing it by replay. This is the timeline-scrubber primitive.
-    pub fn seek(&mut self, step: u64) -> Result<()> {
-        let target = step.min(self.total_steps);
-        self.restore_to(target)
-    }
-
-    /// The execution points at which a checkpoint exists (for the UI timeline).
+    /// The execution points at which a checkpoint exists (ascending).
     pub fn checkpoint_steps(&self) -> Vec<u64> {
         self.checkpoints.iter().map(|c| c.step).collect()
     }
 
-    /// Reverse one instruction: reconstruct the point one step earlier.
-    pub fn reverse_stepi(&mut self) -> Result<()> {
-        if self.cur_step == 0 {
-            return Ok(());
-        }
-        self.restore_to(self.cur_step - 1)
+    /// The number of steps that have a recorded first-run state: every step, or
+    /// every step but the last when the recording ended in exit.
+    pub fn digest_count(&self) -> usize {
+        self.tape.trace.len()
     }
 
-    /// Reverse one source line: reverse-step instructions until the source line
-    /// changes.
-    pub fn reverse_step(&mut self) -> Result<()> {
-        let start = self.current_line();
-        let mut guard = 0u64;
-        while self.cur_step > 0 {
-            self.reverse_stepi()?;
-            let here = self.current_line();
-            if here.is_some() && here != start {
-                break;
+    /// How first-run observations are kept (see
+    /// [`RecordOptions::observation_budget_bytes`]).
+    pub fn observation_mode(&self) -> ObservationMode {
+        if self.tape.full.len() == self.tape.trace.len() {
+            ObservationMode::Full
+        } else {
+            ObservationMode::Prefix {
+                full_steps: self.tape.full.len() as u64,
             }
-            guard += 1;
-            if guard > self.total_steps + 1 {
-                break;
-            }
+        }
+    }
+
+    /// The complete first-run observation at `step`, if one was kept. `None` for
+    /// steps beyond the observation budget, for the terminal point, and for steps
+    /// outside the recording.
+    pub fn recorded_observation(&self, step: u64) -> Option<&Observation> {
+        self.tape.full.get(step as usize)
+    }
+
+    /// The digest of the first-run observation at `step` (kept for every live
+    /// step). Errors for steps outside the recording and for the terminal point.
+    pub fn recorded_digest(&self, step: u64) -> Result<u64> {
+        self.check_range(step)?;
+        match self.tape.trace.get(step as usize) {
+            Some(t) => Ok(t.digest),
+            None => Err(self.no_live_state(step)),
+        }
+    }
+
+    /// Where `step` sits relative to the checkpoints.
+    pub fn boundary_class(&self, step: u64) -> Result<BoundaryClass> {
+        self.check_range(step)?;
+        let is_cp = |s: u64| {
+            self.checkpoints
+                .binary_search_by_key(&s, |c| c.step)
+                .is_ok()
+        };
+        Ok(if step == 0 {
+            BoundaryClass::Start
+        } else if step == self.tape.total_steps {
+            BoundaryClass::Final
+        } else if is_cp(step) {
+            BoundaryClass::Checkpoint
+        } else if is_cp(step + 1) {
+            BoundaryClass::BeforeCheckpoint
+        } else if is_cp(step - 1) {
+            BoundaryClass::AfterCheckpoint
+        } else {
+            BoundaryClass::Interior
+        })
+    }
+
+    fn check_range(&self, step: u64) -> Result<()> {
+        if step > self.tape.total_steps {
+            return Err(RecordError::OutOfRange {
+                requested: step,
+                total: self.tape.total_steps,
+            });
         }
         Ok(())
     }
 
-    /// Reverse-continue: reposition to the most recent earlier execution point at
-    /// which any reverse breakpoint's address was the PC. Returns whether one was
-    /// found.
-    pub fn reverse_continue(&mut self) -> Result<bool> {
-        let before = self.cur_step;
-        match self.scan_last_bp_hit(before)? {
-            Some(step) => {
-                self.restore_to(step)?;
-                Ok(true)
-            }
-            None => Ok(false),
+    fn no_live_state(&self, step: u64) -> RecordError {
+        RecordError::NoLiveState {
+            step,
+            code: self.tape.exit_code().unwrap_or(0),
         }
     }
 
-    /// The current source line (module basename ignored), or `None`.
-    fn current_line(&self) -> Option<u64> {
-        let pc = self.inf.pc().ok()?;
-        self.inf.source_at(pc).map(|r| r.line)
+    // ---- reading state at the current position ------------------------------
+
+    /// The positioned inferior, for `print`, `backtrace`, locals and memory reads.
+    /// At the terminal point there is no process and this is
+    /// [`RecordError::NoLiveState`].
+    pub fn inferior(&self) -> Result<&Inferior> {
+        match self.terminal_code() {
+            Some(_) => Err(self.no_live_state(self.cur_step)),
+            None => Ok(&self.inf),
+        }
     }
 
-    fn read_word(&self, pc: VirtAddr) -> Result<u32> {
-        let b = self.inf.read_mem_raw(pc, 4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    /// Mutable access to the positioned inferior (frame selection). Same terminal
+    /// rule as [`Recorder::inferior`].
+    pub fn inferior_mut(&mut self) -> Result<&mut Inferior> {
+        match self.terminal_code() {
+            Some(_) => Err(self.no_live_state(self.cur_step)),
+            None => Ok(&mut self.inf),
+        }
     }
 
-    fn checkpoint_here(&mut self, step: u64) -> Result<()> {
-        let tracee = self.inf.fork_checkpoint()?;
-        self.checkpoints.push(Checkpoint { step, tracee });
-        Ok(())
+    /// The observed register state at the current position, read from the live
+    /// process. A failed read is an error, never a zeroed observation.
+    pub fn observe(&mut self) -> Result<Observation> {
+        if self.terminal_code().is_some() {
+            return Err(self.no_live_state(self.cur_step));
+        }
+        let Recorder {
+            inf,
+            faults,
+            cur_step,
+            ..
+        } = self;
+        acquire(|| inf.registers(), *cur_step, faults)
     }
 
-    /// Re-fork the nearest checkpoint at or before `target`, make it live, and
-    /// single-step forward to `target`, injecting recorded timer values.
-    fn restore_to(&mut self, target: u64) -> Result<()> {
-        let idx = self
-            .checkpoints
+    /// The program counter at the current position.
+    pub fn pc(&self) -> Result<VirtAddr> {
+        Ok(self.inferior()?.pc()?)
+    }
+
+    /// The line-table row for the current position, or `None` when the PC has no
+    /// line information.
+    pub fn source_row(&self) -> Result<Option<LineRow>> {
+        let inf = self.inferior()?;
+        Ok(inf.source_at(inf.pc()?).cloned())
+    }
+
+    /// Evaluate `expr` in the selected frame at the current position.
+    pub fn print(&self, expr: &str) -> Result<String> {
+        Ok(self.inferior()?.print_expression(expr)?)
+    }
+
+    // ---- reconstruction ----------------------------------------------------
+
+    /// Build a candidate process at `target` by cloning the nearest checkpoint at
+    /// or before it and single-stepping forward, validating every step. The
+    /// session itself is not touched. On error the candidate has already been
+    /// killed and reaped (its handle is dropped on the way out).
+    fn reconstruct(&mut self, target: u64) -> Result<Candidate> {
+        self.check_range(target)?;
+        let Recorder {
+            checkpoints,
+            tape,
+            faults,
+            opts,
+            ..
+        } = self;
+        let idx = checkpoints
             .iter()
             .rposition(|c| c.step <= target)
             .ok_or_else(|| {
                 RecordError::Replay(format!("no checkpoint at or before step {target}"))
             })?;
-        let base = self.checkpoints[idx].step;
-        let fork_pid = self.checkpoints[idx].tracee.checkpoint()?;
-        self.inf
-            .replace_tracee(Tracee::from_stopped(fork_pid, true));
-
-        let mut g = base;
-        while g < target && self.inf.is_alive() {
-            let stop = self.inf.raw_step()?;
-            g += 1;
-            self.inject_mrs(g)?;
-            if stop.is_terminal() {
-                break;
-            }
+        let base = checkpoints[idx].step;
+        if faults.fail_checkpoint_at(base) {
+            return Err(RecordError::Injected(format!(
+                "cloning the checkpoint at step {base} failed"
+            )));
         }
-        self.cur_step = target;
+        let pid = checkpoints[idx].tracee.checkpoint()?;
+        let mut cand = Candidate {
+            tracee: Tracee::from_stopped(pid, true),
+            step: base,
+            exit: None,
+        };
+        while cand.step < target {
+            if opts.cancel.take() {
+                return Err(RecordError::Cancelled);
+            }
+            let g = cand.step + 1;
+            cand.exit = replay_step(&mut cand.tracee, g, tape, faults)?;
+            cand.step = g;
+        }
+        Ok(cand)
+    }
+
+    /// Compare a candidate with the first run at its step. A terminal candidate
+    /// has no state to compare (its exit status was checked by the last step).
+    fn check_candidate(&mut self, cand: &Candidate) -> Result<Vec<(String, u64, u64)>> {
+        if cand.exit.is_some() {
+            return Ok(Vec::new());
+        }
+        let obs = acquire(|| cand.tracee.get_regs(), cand.step, &mut self.faults)?;
+        Ok(self.tape.compare(&obs))
+    }
+
+    /// Seek to an execution point by replay.
+    ///
+    /// Step 0 is the first recorded point (the breakpoint location in `main`),
+    /// step `N` is the state after `N` instructions, and `total_steps()` is the
+    /// final recorded point. A step beyond that is
+    /// [`RecordError::OutOfRange`]; nothing is clamped.
+    ///
+    /// The new position is published only after the replay process reached the
+    /// step with every instruction completing as recorded and its registers equal
+    /// to the first run's. If anything fails the session keeps its previous
+    /// position and the replay process is killed and reaped.
+    pub fn seek(&mut self, step: u64) -> Result<()> {
+        self.check_range(step)?;
+        if step == self.cur_step {
+            return Ok(());
+        }
+        let cand = self.reconstruct(step)?;
+        if let Some((field, expected, actual)) = self.check_candidate(&cand)?.into_iter().next() {
+            return Err(RecordError::Divergence {
+                step,
+                detail: format!("{field} is {actual:#x}, the recording has {expected:#x}"),
+            });
+        }
+        let Candidate { tracee, step, exit } = cand;
+        self.inf.replace_tracee(tracee);
+        if exit.is_some() {
+            self.inf.mark_exited();
+        }
+        self.cur_step = step;
         Ok(())
     }
 
-    /// Replay from the first checkpoint to just before `before`, returning the last
-    /// step at which the PC matched a reverse breakpoint.
-    fn scan_last_bp_hit(&mut self, before: u64) -> Result<Option<u64>> {
-        if self.checkpoints.is_empty() || self.bp_addrs.is_empty() {
-            return Ok(None);
+    // ---- instruction and line stepping ---------------------------------------
+
+    /// Forward one instruction. At the final step this is a no-op reported as
+    /// [`StepOutcome::EndOfRecording`].
+    pub fn stepi(&mut self) -> Result<StepOutcome> {
+        if self.cur_step >= self.tape.total_steps {
+            return Ok(StepOutcome::EndOfRecording);
         }
-        let fork_pid = self.checkpoints[0].tracee.checkpoint()?;
-        self.inf
-            .replace_tracee(Tracee::from_stopped(fork_pid, true));
-        let mut g = self.checkpoints[0].step;
-        let mut last = None;
-        while g < before && self.inf.is_alive() {
-            let stop = self.inf.raw_step()?;
-            g += 1;
-            self.inject_mrs(g)?;
-            if let Ok(pc) = self.inf.pc() {
-                if self.bp_addrs.contains(&pc) {
-                    last = Some(g);
-                }
-            }
-            if stop.is_terminal() {
-                break;
-            }
-        }
-        Ok(last)
+        let step = self.cur_step + 1;
+        self.seek(step)?;
+        Ok(StepOutcome::Moved { step })
     }
 
-    /// If step `g` recorded a timer read, overwrite the destination register with
-    /// the recorded value so replay matches the original run.
-    fn inject_mrs(&mut self, g: u64) -> Result<()> {
-        if let Some((rt, val)) = self.mrs_trace.get(&g).copied() {
-            let mut regs = self.inf.registers()?;
-            regs.set_x(rt as usize, val);
-            self.inf.set_registers(&regs)?;
+    /// Back one instruction. At step 0 this is a no-op reported as
+    /// [`StepOutcome::StartOfHistory`].
+    pub fn reverse_stepi(&mut self) -> Result<StepOutcome> {
+        if self.cur_step == 0 {
+            return Ok(StepOutcome::StartOfHistory);
         }
-        Ok(())
+        let step = self.cur_step - 1;
+        self.seek(step)?;
+        Ok(StepOutcome::Moved { step })
     }
 
-    /// Read `expr` in the current (innermost) frame at the current point.
-    pub fn print(&self, expr: &str) -> Result<String> {
-        Ok(self.inf.print_expression(expr)?)
+    /// Forward to the next execution point whose source location (file and line)
+    /// is known and differs from the current one, entering called functions.
+    pub fn forward_step(&mut self) -> Result<StepOutcome> {
+        self.line_move(true, false)
     }
 
-    /// Mutable access to the positioned inferior (frame selection, etc).
-    pub fn inferior_mut(&mut self) -> &mut Inferior {
-        &mut self.inf
+    /// Like [`Recorder::forward_step`], but execution points inside functions
+    /// called from the current frame are skipped: the stop is in the current
+    /// frame or, after a return, in a caller.
+    pub fn forward_next(&mut self) -> Result<StepOutcome> {
+        self.line_move(true, true)
     }
 
-    /// Step forward one source line by seeking to a later execution point. Since
-    /// the whole run is recorded, forward stepping is just a seek; we advance until
-    /// the source line changes or the recording ends.
-    pub fn forward_step(&mut self) -> Result<()> {
-        let start = self.current_line();
-        while self.cur_step < self.total_steps {
-            self.seek(self.cur_step + 1)?;
-            let here = self.current_line();
-            if here.is_some() && here != start {
-                break;
-            }
-        }
-        Ok(())
+    /// Back to the start of the previous source line.
+    ///
+    /// Going backward from the current point, the first point with a known source
+    /// location (file and line) different from the current one is found; the
+    /// session then lands on the first point of the uninterrupted run of points
+    /// sharing that location, i.e. where that line began executing. Points
+    /// without line information (libc, PLT stubs) are passed over. Called
+    /// functions with line information are entered.
+    pub fn reverse_step(&mut self) -> Result<StepOutcome> {
+        self.line_move(false, false)
     }
 
-    /// Forward-continue: seek to the next execution point (after the current one)
-    /// at which a reverse breakpoint's address is the PC, or to the end.
-    pub fn forward_continue(&mut self) -> Result<bool> {
-        let from = self.cur_step;
-        // Replay from the nearest checkpoint before `from` up to the end, recording
-        // the first bp hit strictly after `from`.
-        if self.bp_addrs.is_empty() {
-            self.seek(self.total_steps)?;
-            return Ok(false);
-        }
-        let target = self.scan_first_bp_hit_after(from)?;
+    /// Like [`Recorder::reverse_step`], but does not stop inside callees: only
+    /// points in the current frame or a shallower one are considered, and a call
+    /// made by the line being landed on is treated as part of that line. Frame
+    /// depth is the canonical frame address from the unwind information.
+    pub fn reverse_next(&mut self) -> Result<StepOutcome> {
+        self.line_move(false, true)
+    }
+
+    fn line_move(&mut self, forward: bool, over_calls: bool) -> Result<StepOutcome> {
+        let target = if forward {
+            self.forward_line_target(over_calls)?
+        } else {
+            self.reverse_line_target(over_calls)?
+        };
         match target {
             Some(step) => {
-                self.restore_to(step)?;
-                Ok(true)
+                self.seek(step)?;
+                Ok(StepOutcome::Moved { step })
+            }
+            None if forward => {
+                self.seek(self.tape.total_steps)?;
+                Ok(StepOutcome::EndOfRecording)
             }
             None => {
-                self.seek(self.total_steps)?;
-                Ok(false)
+                self.seek(0)?;
+                Ok(StepOutcome::StartOfHistory)
             }
         }
     }
 
-    fn scan_first_bp_hit_after(&mut self, after: u64) -> Result<Option<u64>> {
-        if self.checkpoints.is_empty() {
-            return Ok(None);
-        }
-        let fork_pid = self.checkpoints[0].tracee.checkpoint()?;
+    /// The source identity `(file path, line)` of the PC recorded at `step`, or
+    /// `None` when the step has no line information (or is the terminal point).
+    fn key_at(&self, step: u64) -> Option<(&str, u64)> {
+        let t = self.tape.trace.get(step as usize)?;
         self.inf
-            .replace_tracee(Tracee::from_stopped(fork_pid, true));
-        let mut g = self.checkpoints[0].step;
-        while g < self.total_steps && self.inf.is_alive() {
-            let stop = self.inf.raw_step()?;
-            g += 1;
-            self.inject_mrs(g)?;
-            if g > after {
-                if let Ok(pc) = self.inf.pc() {
-                    if self.bp_addrs.contains(&pc) {
-                        return Ok(Some(g));
-                    }
-                }
+            .source_at(VirtAddr(t.pc))
+            .filter(|r| r.line != 0)
+            .map(|r| (r.file.as_str(), r.line))
+    }
+
+    fn forward_line_target(&self, over_calls: bool) -> Result<Option<u64>> {
+        let cur = self.cur_step;
+        let mut frames = FrameDepths::new(self);
+        let k0 = self.key_at(cur);
+        let f0 = if over_calls { frames.cfa(cur)? } else { None };
+        for s in cur + 1..self.tape.trace.len() as u64 {
+            if over_calls && deeper(frames.cfa(s)?, f0) {
+                continue;
             }
-            if stop.is_terminal() {
-                break;
+            let k = self.key_at(s);
+            if k.is_some() && k != k0 {
+                return Ok(Some(s));
             }
         }
         Ok(None)
     }
 
-    /// A digest of the current architectural + memory state: all general registers,
-    /// SP, PC, PSTATE, and 256 bytes of live stack below SP. Two executions that
-    /// reach the same execution point produce the same digest iff their state
-    /// matches, which is what the replay-fidelity check compares.
-    fn state_digest(&self) -> u64 {
-        let Ok(regs) = self.inf.registers() else {
-            return 0;
+    fn reverse_line_target(&self, over_calls: bool) -> Result<Option<u64>> {
+        let mut frames = FrameDepths::new(self);
+        let k0 = self.key_at(self.cur_step);
+        let f0 = if over_calls {
+            frames.cfa(self.cur_step)?
+        } else {
+            None
         };
-        let mut h = 0xcbf29ce484222325u64; // FNV-1a offset basis
-        let mut mix = |v: u64| {
-            h ^= v;
-            h = h.wrapping_mul(0x100000001b3);
+        // Phase 1: the nearest earlier point on a different known line (in this
+        // frame or a shallower one when stepping over calls).
+        let mut s = self.cur_step.min(self.tape.trace.len() as u64);
+        let land = loop {
+            if s == 0 {
+                return Ok(None);
+            }
+            s -= 1;
+            if over_calls && deeper(frames.cfa(s)?, f0) {
+                continue;
+            }
+            let k = self.key_at(s);
+            if k.is_some() && k != k0 {
+                break s;
+            }
         };
-        for r in regs.regs.iter() {
-            mix(*r);
+        // Phase 2: walk back to where that line's run began.
+        let k1 = self.key_at(land);
+        let f1 = if over_calls { frames.cfa(land)? } else { None };
+        let mut start = land;
+        let mut p = land;
+        while p > 0 {
+            p -= 1;
+            let kp = self.key_at(p);
+            if kp.is_none() {
+                continue;
+            }
+            if over_calls {
+                let fp = frames.cfa(p)?;
+                if deeper(fp, f1) {
+                    continue;
+                }
+                if kp == k1 && same_frame(fp, f1) {
+                    start = p;
+                    continue;
+                }
+                break;
+            }
+            if kp == k1 {
+                start = p;
+            } else {
+                break;
+            }
         }
-        mix(regs.sp);
-        mix(regs.pc);
-        // Hash only the program-determined condition flags (NZCV, bits 31..28) from
-        // PSTATE. The other PSTATE bits are either constant for a userspace program
-        // (interrupt masks, mode) or kernel-managed by the hardware single-step
-        // machinery (SS bit 21, D bit 9) — the latter are set/cleared by the kernel
-        // during single-stepping, cannot be controlled by `set_regs` (a set-then-get
-        // does not round-trip), and their latching depends on single-step timing, so
-        // under load they appeared nondeterministically and flaked the digest even
-        // though the program-visible state (GPRs, SP, PC, NZCV) was correct. See
-        // docs/REPLAY.md for the digest and retry rationale.
-        const NZCV: u64 = 0xF000_0000;
-        mix(regs.pstate & NZCV);
-        // The digest hashes only architectural registers, not a raw stack window: an
-        // earlier version hashed 256 bytes at SP, but that region includes
-        // caller-frame bytes transiently perturbed by the clone injection that
-        // creates each checkpoint. Program-visible memory fidelity is covered by the
-        // reverse-execution value tests (`loop_counter` counter, `counter_read`
-        // CNTVCT injection).
-        h
+        Ok(Some(start))
     }
 
-    /// Replay-fidelity check: seek to every `stride`-th execution point and confirm
-    /// the replayed state digest matches the one captured during the original run.
-    /// Returns the first diverging step, or `None` if every sampled point matched.
-    /// This is the headline correctness artifact for record/replay.
+    // ---- breakpoints -------------------------------------------------------
+
+    /// Add a breakpoint on a source line and return its id.
     ///
-    /// Checkpoint-boundary steps are skipped. At those exact steps the recorded
-    /// digest was sampled from the live parent at the instant the clone injection
-    /// that creates the checkpoint runs, which perturbs a few transient stack bytes
-    /// relative to the copy-on-write child; the difference washes out within a few
-    /// instructions (verified: every interior sample matches). The interior steps —
-    /// which require actually re-forking a checkpoint and single-stepping forward —
-    /// are the real test of replay fidelity, and they are what this checks.
-    pub fn verify_fidelity(&mut self, stride: u64) -> Result<Option<u64>> {
-        let total = self.total_steps;
-        let stride = stride.max(1);
-        let checkpoint_steps: std::collections::HashSet<u64> =
-            self.checkpoints.iter().map(|c| c.step).collect();
-        let mut checked = 0u64;
-        let mut s = 1u64;
-        while s < total {
-            if !checkpoint_steps.contains(&s) {
-                let expected = self.step_digests.get(s as usize).copied().unwrap_or(0);
-                // Reconstruct this point and compare, retrying on a mismatch. A REAL
-                // divergence (a replay bug) reproduces every time and still fails
-                // here; but there is a rare (~1%), documented, program-invisible
-                // nondeterminism in the checkpoint clone-injection machinery under
-                // heavy concurrent load (see docs/REPLAY.md) that a single
-                // reconstruction can hit. Retrying — each attempt re-forks a fresh
-                // checkpoint — distinguishes that transient (matches on a retry) from
-                // a persistent regression (never matches). This is robustness to a
-                // characterized transient, not suppression: a genuine bug fails.
-                const ATTEMPTS: u32 = 6;
-                let mut matched = false;
-                let mut used = 0u32;
-                for attempt in 0..ATTEMPTS {
-                    used = attempt + 1;
-                    self.seek(s)?;
-                    if self.state_digest() == expected {
+    /// `file` may be a full path as written in the debug information or any
+    /// trailing part of one on a directory boundary (usually just the file name).
+    /// If it matches more than one source file the call fails with
+    /// [`RecordError::AmbiguousFile`] naming them.
+    ///
+    /// The breakpoint covers **every place the line begins** in the line table:
+    /// rows are taken in address order (one row per address, the last one the
+    /// line program emitted), grouped into maximal runs of consecutive rows with
+    /// the same file and line, and the breakpoint gets the address of the first
+    /// `is_stmt` row of each run. A line that the compiler split into several
+    /// pieces (a `for` header, an inlined or duplicated body) therefore has
+    /// several addresses and is hit each time execution enters any of them.
+    ///
+    /// If the line has no code, the next line in the same file that has code is
+    /// used, and [`BreakpointInfo::line`] reports that line. If there is none the
+    /// call fails with [`RecordError::NoCodeAt`].
+    ///
+    /// Adding a location that already has a breakpoint returns the existing id.
+    pub fn add_breakpoint(&mut self, file: &str, line: u64) -> Result<BreakpointId> {
+        let lt = self.inf.line_table();
+        let path = resolve_source_file(lt, file, line)?;
+        let (line, modules) =
+            line_start_addresses(lt, &path, line).ok_or_else(|| RecordError::NoCodeAt {
+                file: file.to_string(),
+                line,
+            })?;
+        if let Some(existing) = self
+            .breakpoints
+            .iter()
+            .find(|b| b.file == path && b.line == line)
+        {
+            return Ok(existing.id);
+        }
+        let addrs: Vec<VirtAddr> = modules
+            .into_iter()
+            .map(|m| self.inf.translator().to_virt(ModuleAddr(m)))
+            .collect();
+        let hits = self
+            .tape
+            .trace
+            .iter()
+            .filter(|t| addrs.contains(&VirtAddr(t.pc)))
+            .count() as u64;
+        let id = BreakpointId(self.next_bp_id);
+        self.next_bp_id += 1;
+        self.breakpoints.push(Bp {
+            id,
+            file: path,
+            line,
+            addrs,
+            hits,
+        });
+        Ok(id)
+    }
+
+    /// Remove a breakpoint. An id that does not exist (including one already
+    /// removed) is [`RecordError::NoSuchBreakpoint`].
+    pub fn remove_breakpoint(&mut self, id: BreakpointId) -> Result<()> {
+        let idx = self
+            .breakpoints
+            .iter()
+            .position(|b| b.id == id)
+            .ok_or(RecordError::NoSuchBreakpoint(id.0))?;
+        self.breakpoints.remove(idx);
+        Ok(())
+    }
+
+    /// All breakpoints, in creation order.
+    pub fn breakpoints(&self) -> Vec<BreakpointInfo> {
+        self.breakpoints
+            .iter()
+            .map(|b| BreakpointInfo {
+                id: b.id,
+                file: b.file.clone(),
+                line: b.line,
+                addrs: b.addrs.clone(),
+                hits: b.hits,
+            })
+            .collect()
+    }
+
+    /// The lowest-id breakpoint whose addresses include the PC recorded at `step`.
+    fn breakpoint_at(&self, step: u64) -> Option<BreakpointId> {
+        let pc = VirtAddr(self.tape.trace.get(step as usize)?.pc);
+        self.breakpoints
+            .iter()
+            .filter(|b| b.addrs.contains(&pc))
+            .map(|b| b.id)
+            .min()
+    }
+
+    /// Go back to the latest execution point strictly before the current one at
+    /// which a breakpoint's address is the PC. With no such point the session
+    /// moves to step 0 and the result is [`ContinueOutcome::StartOfHistory`].
+    pub fn reverse_continue(&mut self) -> Result<ContinueOutcome> {
+        let hit = (0..self.cur_step)
+            .rev()
+            .find_map(|s| self.breakpoint_at(s).map(|id| (id, s)));
+        match hit {
+            Some((id, step)) => {
+                self.seek(step)?;
+                Ok(ContinueOutcome::Breakpoint { id, step })
+            }
+            None => {
+                self.seek(0)?;
+                Ok(ContinueOutcome::StartOfHistory)
+            }
+        }
+    }
+
+    /// Go forward to the earliest execution point strictly after the current one
+    /// at which a breakpoint's address is the PC. With no such point the session
+    /// moves to the final step and the result is
+    /// [`ContinueOutcome::EndOfRecording`].
+    pub fn forward_continue(&mut self) -> Result<ContinueOutcome> {
+        let hit = (self.cur_step + 1..=self.tape.total_steps)
+            .find_map(|s| self.breakpoint_at(s).map(|id| (id, s)));
+        match hit {
+            Some((id, step)) => {
+                self.seek(step)?;
+                Ok(ContinueOutcome::Breakpoint { id, step })
+            }
+            None => {
+                self.seek(self.tape.total_steps)?;
+                Ok(ContinueOutcome::EndOfRecording)
+            }
+        }
+    }
+
+    // ---- verification ------------------------------------------------------
+
+    /// Check replay against the first run.
+    ///
+    /// For each selected execution point a fresh replay process is built exactly
+    /// as a seek would build it, its observed state is read, and it is compared
+    /// field by field with the state recorded during the first run (by digest for
+    /// steps beyond the observation budget). At a terminal final point the check
+    /// is that replay exits there with the recorded status.
+    ///
+    /// Verification never moves the session: the replay processes it builds are
+    /// discarded, and [`Recorder::current_step`] is the same before and after.
+    /// The only error it returns is [`RecordError::Cancelled`]; every other
+    /// failure is data in the report.
+    pub fn verify(&mut self, opts: VerifyOptions) -> Result<FidelityReport> {
+        let total = self.tape.total_steps;
+        let stride = opts.stride.max(1);
+        let mut points: BTreeSet<u64> = (0..=total).step_by(stride as usize).collect();
+        if opts.include_boundaries {
+            points.insert(0);
+            points.insert(total);
+            for c in self.checkpoints.iter().map(|c| c.step) {
+                points.extend([c.saturating_sub(1), c, (c + 1).min(total)]);
+            }
+        }
+        let max_attempts = match opts.mode {
+            VerifyMode::Strict => 1,
+            VerifyMode::Diagnostic { max_attempts } => max_attempts.max(1),
+        };
+        let mut report = FidelityReport::new(opts.mode);
+        for step in points {
+            let boundary = self.boundary_class(step)?;
+            report.points_checked += 1;
+            *report.by_boundary.entry(boundary).or_insert(0) += 1;
+            let mut matched = false;
+            for attempt in 1..=max_attempts {
+                if attempt > 1 {
+                    report.retries += 1;
+                }
+                let outcome = self
+                    .reconstruct(step)
+                    .and_then(|cand| self.check_candidate(&cand));
+                match outcome {
+                    Ok(diffs) if diffs.is_empty() => {
                         matched = true;
                         break;
                     }
+                    Ok(diffs) => {
+                        for (field, expected, actual) in diffs {
+                            report.mismatches.push(Mismatch {
+                                step,
+                                boundary,
+                                field,
+                                expected,
+                                actual,
+                                attempt,
+                            });
+                        }
+                    }
+                    Err(RecordError::Cancelled) => return Err(RecordError::Cancelled),
+                    Err(e) => report.acquisition_errors.push((step, e.to_string())),
                 }
-                if !matched {
-                    tracing::warn!(
-                        target: "chronos::record",
-                        step = s,
-                        attempts = used,
-                        "replay divergence persisted across retries"
-                    );
-                    return Ok(Some(s));
-                }
-                if used > 1 {
-                    tracing::warn!(
-                        target: "chronos::record",
-                        step = s,
-                        attempts = used,
-                        "fidelity matched after retry (transient checkpoint-injection glitch)"
-                    );
-                }
-                checked += 1;
             }
-            s += stride;
+            if !matched {
+                report.failed_points.push(step);
+            }
         }
-        tracing::info!(target: "chronos::record", checked, total, "replay fidelity verified");
-        Ok(None)
+        tracing::info!(
+            target: "chronos::record",
+            points = report.points_checked,
+            mismatches = report.mismatches.len(),
+            acquisition_errors = report.acquisition_errors.len(),
+            retries = report.retries,
+            "replay verification finished"
+        );
+        Ok(report)
     }
 
-    /// The number of recorded per-step state digests (i.e. `total_steps + 1`).
-    pub fn digest_count(&self) -> usize {
-        self.step_digests.len()
+    /// Legacy form of [`Recorder::verify`]: a strict pass at `stride` with
+    /// boundaries included, returning the first step that failed, if any.
+    pub fn verify_fidelity(&mut self, stride: u64) -> Result<Option<u64>> {
+        let report = self.verify(VerifyOptions {
+            stride,
+            ..VerifyOptions::default()
+        })?;
+        Ok(report.failed_points.first().copied())
     }
 
-    /// Debug: the recorded digest for a step, and the digest of the current state.
+    // ---- test support ------------------------------------------------------
+
+    /// Arm a deliberate failure. Test-only; see [`FaultPlan`].
     #[doc(hidden)]
-    pub fn debug_digests(&self, step: u64) -> (u64, u64) {
-        (
-            self.step_digests.get(step as usize).copied().unwrap_or(0),
-            self.state_digest(),
-        )
+    pub fn inject_fault(&mut self, plan: FaultPlan) {
+        self.faults.plans.push((plan, 0));
     }
 
-    /// Debug: current registers snapshot.
+    /// Disarm every injected fault.
     #[doc(hidden)]
-    pub fn debug_regs(&self) -> Option<chronos_arch::UserRegs> {
-        self.inf.registers().ok()
+    pub fn clear_faults(&mut self) {
+        self.faults.plans.clear();
+    }
+}
+
+/// Whether frame address `cfa` belongs to a callee of the frame at `reference`
+/// (the stack grows down, so a callee's CFA is lower). Unknown depths are never
+/// treated as deeper.
+fn deeper(cfa: Option<u64>, reference: Option<u64>) -> bool {
+    matches!((cfa, reference), (Some(c), Some(r)) if c < r)
+}
+
+/// Whether two frame addresses denote the same activation. Unknown depths are
+/// treated as the same frame.
+fn same_frame(a: Option<u64>, b: Option<u64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+/// Frame depth (canonical frame address) of recorded steps, with the unwind rule
+/// cached per PC because looking one up walks the unwind table.
+struct FrameDepths<'a> {
+    rec: &'a Recorder,
+    rules: HashMap<u64, Option<CfaRule>>,
+}
+
+impl<'a> FrameDepths<'a> {
+    fn new(rec: &'a Recorder) -> Self {
+        FrameDepths {
+            rec,
+            rules: HashMap::new(),
+        }
+    }
+
+    /// The CFA at `step`, or `None` when the step is the terminal point, its PC
+    /// has no unwind information, or the rule is not based on SP or the frame
+    /// pointer.
+    fn cfa(&mut self, step: u64) -> Result<Option<u64>> {
+        let Some(t) = self.rec.tape.trace.get(step as usize) else {
+            return Ok(None);
+        };
+        let rule = match self.rules.get(&t.pc) {
+            Some(rule) => rule.clone(),
+            None => {
+                let rule = self.rec.inf.cfa_rule_at(VirtAddr(t.pc))?;
+                self.rules.insert(t.pc, rule.clone());
+                rule
+            }
+        };
+        Ok(match rule {
+            Some(CfaRule::RegisterOffset { reg: 31, offset }) => {
+                Some((t.sp as i64).wrapping_add(offset) as u64)
+            }
+            Some(CfaRule::RegisterOffset { reg: 29, offset }) => {
+                Some((t.fp as i64).wrapping_add(offset) as u64)
+            }
+            _ => None,
+        })
+    }
+}
+
+/// Resolve a user-supplied file name to exactly one source path in the line
+/// table: an exact match, or a match of trailing path components.
+fn resolve_source_file(lt: &LineTable, file: &str, line: u64) -> Result<String> {
+    let suffix = format!("/{file}");
+    let candidates: BTreeSet<&str> = lt
+        .rows()
+        .iter()
+        .filter(|r| !r.end_sequence)
+        .map(|r| r.file.as_str())
+        .filter(|f| *f == file || f.ends_with(&suffix))
+        .collect();
+    let mut it = candidates.iter();
+    match (it.next(), it.next()) {
+        (Some(only), None) => Ok(only.to_string()),
+        (None, _) => Err(RecordError::NoCodeAt {
+            file: file.to_string(),
+            line,
+        }),
+        _ => Err(RecordError::AmbiguousFile {
+            file: file.to_string(),
+            candidates: candidates.iter().map(|c| c.to_string()).collect(),
+        }),
+    }
+}
+
+/// The module addresses at which `path:line` begins (see
+/// [`Recorder::add_breakpoint`]), together with the line actually used: `line`
+/// itself, or the next line of `path` that has code.
+fn line_start_addresses(lt: &LineTable, path: &str, line: u64) -> Option<(u64, Vec<u64>)> {
+    // One effective row per address: the last one emitted, which is also the row
+    // `LineTable::line_for_address` reports for that address.
+    let rows = lt.rows();
+    let mut effective: Vec<&LineRow> = Vec::with_capacity(rows.len());
+    for r in rows {
+        match effective.last_mut() {
+            Some(last) if last.addr == r.addr => *last = r,
+            _ => effective.push(r),
+        }
+    }
+    // Run starts per line of this file.
+    let mut starts: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut i = 0;
+    while i < effective.len() {
+        let head = effective[i];
+        let mut j = i + 1;
+        while j < effective.len()
+            && !head.end_sequence
+            && !effective[j].end_sequence
+            && effective[j].file == head.file
+            && effective[j].line == head.line
+        {
+            j += 1;
+        }
+        if !head.end_sequence && head.file == path && head.line != 0 {
+            if let Some(first_stmt) = effective[i..j].iter().find(|r| r.is_stmt) {
+                starts.entry(head.line).or_default().push(first_stmt.addr);
+            }
+        }
+        i = j;
+    }
+    let used = if starts.contains_key(&line) {
+        line
+    } else {
+        starts.keys().copied().filter(|l| *l > line).min()?
+    };
+    let mut addrs = starts.remove(&used)?;
+    addrs.sort_unstable();
+    addrs.dedup();
+    Some((used, addrs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svc_decoding() {
+        assert!(is_svc(0xD400_0001)); // svc #0
+        assert!(is_svc(0xD400_0021)); // svc #1
+        assert!(!is_svc(0xD420_0000)); // brk #0
+        assert!(!is_svc(0xD400_0002)); // hvc #0
+        assert!(!is_svc(0xD503_201F)); // nop
+    }
+
+    #[test]
+    fn only_completed_instructions_count_as_steps() {
+        use StopReason as S;
+        assert!(matches!(
+            judge_step(S::SingleStep, false),
+            StepKind::Completed
+        ));
+        // The syscall-return trap counts only when the instruction was an svc.
+        assert!(matches!(
+            judge_step(S::UnknownTrap { si_code: SI_USER }, true),
+            StepKind::Completed
+        ));
+        assert!(matches!(
+            judge_step(S::UnknownTrap { si_code: SI_USER }, false),
+            StepKind::Rejected(UnsupportedEvent::UnknownTrap(0), _)
+        ));
+        assert!(matches!(
+            judge_step(S::Signal { signal: 10 }, false),
+            StepKind::Rejected(UnsupportedEvent::Signal(10), _)
+        ));
+        for event in [PtraceEvent::Clone, PtraceEvent::Fork, PtraceEvent::Vfork] {
+            assert!(matches!(
+                judge_step(S::PtraceEvent { event }, true),
+                StepKind::Rejected(UnsupportedEvent::ProcessCreation, _)
+            ));
+        }
+        assert!(matches!(
+            judge_step(
+                S::PtraceEvent {
+                    event: PtraceEvent::Exec
+                },
+                true
+            ),
+            StepKind::Rejected(UnsupportedEvent::Exec, _)
+        ));
+        assert!(matches!(
+            judge_step(S::SyscallStop, true),
+            StepKind::Rejected(UnsupportedEvent::SyscallStop, _)
+        ));
+        assert!(matches!(
+            judge_step(S::HwBreakpoint, false),
+            StepKind::Rejected(UnsupportedEvent::HwBreakpoint, _)
+        ));
+        assert!(matches!(
+            judge_step(S::Exited { code: 3 }, true),
+            StepKind::Exited(3)
+        ));
+        assert!(matches!(
+            judge_step(S::Terminated { signal: 9 }, false),
+            StepKind::Rejected(UnsupportedEvent::Killed(9), _)
+        ));
+    }
+
+    #[test]
+    fn frame_depth_comparisons() {
+        assert!(deeper(Some(0x100), Some(0x200)));
+        assert!(!deeper(Some(0x200), Some(0x200)));
+        assert!(!deeper(Some(0x300), Some(0x200)));
+        assert!(!deeper(None, Some(0x200)));
+        assert!(!deeper(Some(0x100), None));
+        assert!(same_frame(Some(1), Some(1)));
+        assert!(!same_frame(Some(1), Some(2)));
+        assert!(same_frame(None, Some(2)));
     }
 }

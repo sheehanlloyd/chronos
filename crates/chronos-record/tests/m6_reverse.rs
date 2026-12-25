@@ -7,7 +7,7 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-use chronos_record::Recorder;
+use chronos_record::{ContinueOutcome, Recorder};
 use std::path::PathBuf;
 
 fn example(name: &str) -> String {
@@ -69,13 +69,19 @@ fn use_after_free_reverse_continue_to_corrupting_write() {
     // is line 22. Reverse-continue from the end lands on it.
     let mut rec = Recorder::record_until(&example("use_after_free"), &[], "use_after_free.c", 25)
         .expect("record");
-    rec.add_reverse_breakpoint("use_after_free.c", 22)
-        .expect("reverse bp");
-    let found = rec.reverse_continue().expect("reverse_continue");
-    assert!(found, "reverse-continue found the corrupting write");
+    let id = rec
+        .add_breakpoint("use_after_free.c", 22)
+        .expect("breakpoint");
+    let outcome = rec.reverse_continue().expect("reverse_continue");
+    assert!(
+        matches!(outcome, ContinueOutcome::Breakpoint { id: hit, .. } if hit == id),
+        "reverse-continue found the corrupting write: {outcome:?}"
+    );
 
-    let pc = rec.inferior().pc().expect("pc");
-    let row = rec.inferior().source_at(pc).expect("source at landing");
+    let row = rec
+        .source_row()
+        .expect("source row")
+        .expect("line info at landing");
     assert_eq!(row.line, 22, "landed on the corrupting write (line 22)");
 }
 
@@ -106,43 +112,5 @@ fn counter_read_replays_identical_timer_value() {
     );
 }
 
-#[test]
-fn checkpoints_are_reaped_no_process_leak() {
-    // After a recording session drops, none of its checkpoint processes survive.
-    let pids_before = count_children();
-    {
-        let _rec = Recorder::record_until(&example("loop_counter"), &[], "loop_counter.c", 10)
-            .expect("record");
-    }
-    // Give the kernel a moment to reap.
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let pids_after = count_children();
-    assert!(
-        pids_after <= pids_before,
-        "leaked processes: {pids_before} -> {pids_after}"
-    );
-}
-
-/// Count this process's direct children via /proc.
-fn count_children() -> usize {
-    let me = std::process::id();
-    let mut n = 0;
-    if let Ok(entries) = std::fs::read_dir("/proc") {
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
-            };
-            if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
-                for line in status.lines() {
-                    if let Some(ppid) = line.strip_prefix("PPid:") {
-                        if ppid.trim().parse::<u32>() == Ok(me) {
-                            n += 1;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    n
-}
+// Process-lifetime checks (no leaked or zombie processes) live in a3_lifecycle.rs,
+// which runs its tests one at a time so that counting descendants is meaningful.
