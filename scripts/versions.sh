@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Print the versions that matter for reproducing a run: kernel, architecture,
 # Rust toolchain, C compiler, C library, and the commit being built.
-# Used by `make versions` / `make verify` and by CI, which keeps the output as
-# an artifact next to the lane logs. Prints "unknown" rather than failing when
+# Used by `make versions` / `make verify` and by the CI workflow, which is set up to keep
+# the output as an artifact next to the lane logs. Prints "unknown" rather than failing when
 # a tool is missing, so it can run on any host.
 set -u
 

@@ -149,11 +149,18 @@ single-step takes that trap (`TRAP_TRACE`) before any instruction runs.
 part of the `svc` step and requires a step trap with the PC unchanged.
 Recording, replay and the live `stepi` use it.
 
+The recorded target runs in its own process group, so the signals a terminal
+sends to the foreground group (Ctrl-C, Ctrl-Z, a resize) reach the debugger
+and not the target or its checkpoints. A signal that is sent to the target
+while it is being recorded is the signal-delivery row above; a signal sent
+from outside to a checkpoint or a replay process is discarded and the step is
+issued again, so the instruction still runs once and the seek carries on.
+
 Before launch the engine reads the target's dynamic imports. Programs that
 import a vDSO clock function (`clock_gettime`, `gettimeofday`, `time`, ...)
 or an input function (`read`, `fgets`, `fread`, `recv`, `getrandom`, ...) are
 refused with `RecordError::Refused`, which names the import. Tests:
-`unsupported_events.rs`, `refusal.rs`, `step_count.rs`, and
+`unsupported_events.rs`, `outside_signals.rs`, `refusal.rs`, `step_count.rs`, and
 `crates/chronos-core/tests/syscall_step.rs`.
 
 ## 7. Budgets

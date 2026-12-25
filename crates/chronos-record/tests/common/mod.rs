@@ -1,4 +1,4 @@
-//! Helpers shared by the `a*_*.rs` engine tests.
+//! Helpers shared by the engine tests in this directory.
 
 #![allow(dead_code)]
 

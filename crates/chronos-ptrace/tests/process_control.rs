@@ -1,11 +1,66 @@
 //! Launch a real target, read the full AArch64 register file at the
 //! entry stop, assert the PC lies inside an executable mapping, and run to exit.
+//! Also: the process group a target is launched in, and what a checkpoint does
+//! with a signal from outside and with a snapshot whose pid it could not read.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-use chronos_arch::{Pid, VirtAddr};
-use chronos_ptrace::{Tracee, WaitOutcome};
+use chronos_arch::{Pid, UserRegs, VirtAddr};
+use chronos_ptrace::{ProcessGroup, PtraceError, StraySignal, Tracee, WaitOutcome};
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Held by every test, so a test that counts child processes sees only its own.
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The pids of this process's direct children, zombies included, in order.
+fn children() -> Vec<i32> {
+    let me = std::process::id() as i32;
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // `pid (comm) state ppid ...`; comm may contain spaces and parentheses.
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
+        let ppid = stat[close + 1..]
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<i32>().ok());
+        if ppid == Some(me) {
+            out.push(pid);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The registers of a stopped process, without the single-step bit of PSTATE,
+/// which says whether the process was last resumed by a step and is not part
+/// of the program's state.
+fn program_regs(tracee: &Tracee) -> UserRegs {
+    let mut regs = tracee.get_regs().unwrap();
+    regs.pstate &= !(1 << 21);
+    regs
+}
+
+fn send(pid: Pid, signal: i32) {
+    // SAFETY: kill is a plain system call on a process this test launched.
+    unsafe { libc::kill(pid.as_raw(), signal) };
+}
 
 fn example(name: &str) -> PathBuf {
     // crate dir is crates/chronos-ptrace; examples live at the workspace root.
@@ -47,6 +102,7 @@ fn in_executable(pid: Pid, addr: VirtAddr) -> bool {
 
 #[test]
 fn launch_read_registers_and_run_to_exit() {
+    let _guard = serial();
     let bin = example("hello");
     assert!(bin.exists(), "build examples first: {}", bin.display());
 
@@ -93,6 +149,7 @@ fn launch_read_registers_and_run_to_exit() {
 
 #[test]
 fn short_lived_targets_do_not_leak() {
+    let _guard = serial();
     // Launch and drop without running to exit: the destructor must reap it.
     let bin = example("hello");
     let pid = {
@@ -111,4 +168,88 @@ fn short_lived_targets_do_not_leak() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(gone, "pid {pid} leaked after Tracee drop");
+}
+
+#[test]
+fn a_target_is_launched_in_the_group_that_was_asked_for() {
+    let _guard = serial();
+    let bin = example("hello");
+    // SAFETY: getpgid and getpgrp are plain system calls.
+    let group_of = |pid: Pid| unsafe { libc::getpgid(pid.as_raw()) };
+    let mine = unsafe { libc::getpgrp() };
+
+    let inherit = Tracee::launch(bin.to_str().unwrap(), &[]).expect("launch");
+    assert_eq!(group_of(inherit.pid()), mine);
+
+    let mut own = Tracee::launch_in(bin.to_str().unwrap(), &[], ProcessGroup::Own).expect("launch");
+    assert_eq!(group_of(own.pid()), own.pid().as_raw());
+    // A checkpoint stays in the group of the process it was cloned from.
+    let snapshot = Tracee::from_stopped(own.checkpoint(StraySignal::Discard).unwrap(), true);
+    assert_eq!(group_of(snapshot.pid()), own.pid().as_raw());
+
+    drop((inherit, own, snapshot));
+    assert_eq!(children(), Vec::<i32>::new());
+}
+
+#[test]
+fn a_signal_from_outside_during_a_checkpoint_is_discarded_or_reported() {
+    let _guard = serial();
+    let bin = example("hello");
+    let mut tracee = Tracee::launch(bin.to_str().unwrap(), &[]).expect("launch");
+    let before = program_regs(&tracee);
+    let word = tracee.read_instruction(VirtAddr(before.pc)).unwrap();
+
+    // Reported: no snapshot is made and the process is as it was.
+    send(tracee.pid(), libc::SIGWINCH);
+    match tracee.checkpoint(StraySignal::Report) {
+        Err(PtraceError::SignalDuringInjection { pid, signal }) => {
+            assert_eq!((pid, signal), (tracee.pid(), libc::SIGWINCH));
+        }
+        other => panic!("expected the signal to be reported, got {other:?}"),
+    }
+    assert_eq!(children(), vec![tracee.pid().as_raw()]);
+    assert_eq!(program_regs(&tracee), before);
+    assert_eq!(tracee.read_instruction(VirtAddr(before.pc)).unwrap(), word);
+
+    // Discarded: each pending signal costs one extra stop, then the snapshot
+    // is made and is a copy of the process.
+    for signal in [libc::SIGWINCH, libc::SIGINT, libc::SIGTSTP, libc::SIGUSR1] {
+        send(tracee.pid(), signal);
+    }
+    let snapshot = Tracee::from_stopped(
+        tracee.checkpoint(StraySignal::Discard).expect("checkpoint"),
+        true,
+    );
+    assert_eq!(program_regs(&snapshot), before);
+    assert_eq!(program_regs(&tracee), before);
+    assert_eq!(
+        snapshot.read_instruction(VirtAddr(before.pc)).unwrap(),
+        word
+    );
+    // Nothing is left pending: the next checkpoint needs no policy at all.
+    let second = Tracee::from_stopped(tracee.checkpoint(StraySignal::Report).unwrap(), true);
+
+    drop((tracee, snapshot, second));
+    assert_eq!(children(), Vec::<i32>::new());
+}
+
+#[test]
+fn a_snapshot_whose_pid_cannot_be_read_is_killed_and_reaped() {
+    let _guard = serial();
+    let bin = example("hello");
+    let mut tracee = Tracee::launch(bin.to_str().unwrap(), &[]).expect("launch");
+    let before = program_regs(&tracee);
+
+    chronos_ptrace::checkpoint::fail_next_event_msg();
+    let failed = tracee.checkpoint(StraySignal::Discard);
+    assert!(failed.is_err(), "the checkpoint must fail, got {failed:?}");
+    // The clone ran, so a child existed; it is gone, zombie included.
+    assert_eq!(children(), vec![tracee.pid().as_raw()]);
+    assert_eq!(program_regs(&tracee), before);
+
+    // The process is still usable.
+    let snapshot = Tracee::from_stopped(tracee.checkpoint(StraySignal::Discard).unwrap(), true);
+    assert_eq!(program_regs(&snapshot), before);
+    drop((tracee, snapshot));
+    assert_eq!(children(), Vec::<i32>::new());
 }

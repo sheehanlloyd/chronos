@@ -1,6 +1,8 @@
-//! Safe wrapper over raw `ptrace` for AArch64 Linux. **All `unsafe` in the Chronos
-//! workspace lives in this crate** (confined further to [`raw`] and the child side
-//! of [`Tracee::launch`]); every other crate builds on the safe API here.
+//! Safe wrapper over raw `ptrace` for AArch64 Linux. **All `unsafe` in the
+//! debugger itself lives in this crate** (confined further to [`raw`] and the
+//! child side of [`Tracee::launch`]); the other debugger crates build on the safe
+//! API here. The benchmark tool and the test harness, which are not part of the
+//! debugger, make a few direct libc calls of their own.
 //!
 //! # Responsibilities
 //! - Launch a target under `ptrace` with ASLR disabled and stop it at its first
@@ -28,7 +30,7 @@ pub mod mem;
 pub mod raw;
 pub mod wait;
 
-pub use checkpoint::{open_file_fds, read_fd_offset};
+pub use checkpoint::{open_file_fds, read_fd_offset, StraySignal};
 pub use error::{PtraceError, Result};
 pub use wait::{PtraceEvent, WaitOutcome, WaitResult};
 
@@ -45,6 +47,19 @@ pub const DEFAULT_OPTIONS: libc::c_int = libc::PTRACE_O_EXITKILL
     | libc::PTRACE_O_TRACECLONE
     | libc::PTRACE_O_TRACEFORK
     | libc::PTRACE_O_TRACEVFORK;
+
+/// Which process group a launched target runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessGroup {
+    /// The debugger's own group. The terminal's signals (Ctrl-C, Ctrl-Z, a
+    /// resize) reach the target and the target can read the terminal: what a
+    /// live, forward-only session wants.
+    Inherit,
+    /// A new group led by the target. Signals the terminal sends to the
+    /// foreground group do not reach the target or anything cloned from it:
+    /// what a recording wants, since signals are not recorded.
+    Own,
+}
 
 /// A handle to a traced process (a launched target or a checkpoint).
 ///
@@ -82,13 +97,24 @@ impl Tracee {
         self.pid
     }
 
+    /// Launch `program` with `args` (not including the program name) under ptrace,
+    /// in the debugger's process group. See [`Tracee::launch_in`].
+    pub fn launch(program: &str, args: &[String]) -> Result<Tracee> {
+        Tracee::launch_in(program, args, ProcessGroup::Inherit)
+    }
+
     /// Launch `program` with `args` (not including the program name) under ptrace.
     ///
-    /// The child disables ASLR via `personality(ADDR_NO_RANDOMIZE)`, calls
-    /// `PTRACE_TRACEME`, and `execvp`s the program; the parent waits for the
-    /// resulting exec stop and applies [`DEFAULT_OPTIONS`]. On return the tracee is
-    /// stopped at its entry point.
-    pub fn launch(program: &str, args: &[String]) -> Result<Tracee> {
+    /// The child disables ASLR via `personality(ADDR_NO_RANDOMIZE)`, asks to be
+    /// killed if the debugger dies (`PR_SET_PDEATHSIG`), moves to its own process
+    /// group when `group` says so, calls `PTRACE_TRACEME`, and `execvp`s the
+    /// program; the parent waits for the resulting exec stop and applies
+    /// [`DEFAULT_OPTIONS`]. On return the tracee is stopped at its entry point.
+    ///
+    /// The target dies with the debugger whichever group it is in: from the
+    /// first stop on through `PTRACE_O_EXITKILL`, and before that through the
+    /// parent-death signal.
+    pub fn launch_in(program: &str, args: &[String], group: ProcessGroup) -> Result<Tracee> {
         // Build all C strings before forking: after fork the child may only call
         // async-signal-safe functions, so no allocation there.
         let c_program = CString::new(program).map_err(|e| PtraceError::Launch {
@@ -106,9 +132,12 @@ impl Tracee {
         let mut argv: Vec<*const libc::c_char> = c_args.iter().map(|c| c.as_ptr()).collect();
         argv.push(std::ptr::null());
 
+        // SAFETY: getpid is a plain system call.
+        let debugger = unsafe { libc::getpid() };
         // SAFETY: fork is async-signal-safe; the child branch below calls only
-        // async-signal-safe functions (personality, ptrace, execvp, _exit) and
-        // touches only pre-forked, already-allocated data.
+        // async-signal-safe functions (personality, prctl, getppid, setpgid,
+        // ptrace, execvp, _exit) and touches only pre-forked, already-allocated
+        // data.
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             return Err(PtraceError::Launch {
@@ -121,6 +150,15 @@ impl Tracee {
             // SAFETY: async-signal-safe syscalls on pre-forked data.
             unsafe {
                 libc::personality(libc::ADDR_NO_RANDOMIZE as libc::c_ulong);
+                // Die with the debugger even before it has set EXITKILL. If the
+                // debugger is already gone the signal will never come, so check.
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+                if libc::getppid() != debugger {
+                    libc::_exit(125);
+                }
+                if group == ProcessGroup::Own && libc::setpgid(0, 0) == -1 {
+                    libc::_exit(125);
+                }
                 if raw::traceme() == -1 {
                     // Never run the program untraced.
                     libc::_exit(126);

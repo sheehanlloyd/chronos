@@ -21,6 +21,9 @@ $(BUILD_DIR):
 $(BUILD_DIR)/%: %.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -o $@ $<
 
+# The one fixture that starts a thread.
+$(BUILD_DIR)/thread_create: CFLAGS += -pthread
+
 $(BUILD_DIR)/hello_nopie: hello.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -no-pie -o $@ $<
 

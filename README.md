@@ -23,10 +23,11 @@ well as from a terminal):
 ```sh
 printf '%s\n' 'break loop_counter.c:7' reverse-continue 'print counter' \
   reverse-continue 'print counter' reverse-step step 'print i' quit \
-| target/debug/chronos replay examples/build/loop_counter
+| target/debug/chronos replay examples/build/loop_counter | cat
 ```
 
-Standard output:
+The output (the final `| cat` gives the target a pipe for its own standard
+output, as it had when this was captured):
 
 ```
 chronos: recording examples/build/loop_counter up to loop_counter.c:12 ...
@@ -71,8 +72,8 @@ the breakpoint hit at step 996. Seek time follows that replay distance:
 
 ![Seek time against instructions replayed from the nearest earlier checkpoint](docs/img/seek-cost.svg)
 
-The replay check rebuilds every step of a recording and compares all
-registers with the recorded ones:
+The replay check rebuilds every step of a recording and compares the
+general registers, SP, PC and flags with the recorded ones:
 
 | Programs | Count | Points compared | Mismatches |
 |---|---|---|---|
@@ -81,15 +82,18 @@ registers with the recorded ones:
 | Generated programs, four runs at once | 81 | 396,167 | 0 |
 
 Four tests that inject a fault on purpose each fail the same check.
-`chronos-bench` timings, p50 / p95 (`stress` is four recorders at once;
-`bench_long` has a checkpoint every 512 instructions):
+`chronos-bench` timings (`stress` is four recorders at once; `bench_long`
+has a checkpoint every 512 instructions). Seeks and reverse-continues are
+p50 / p95 over all samples; the recording time is the median of five
+recordings for `bench_short`, the shorter of two for `bench_long`, clean
+(the other took 479.7 s), and the one recording of `bench_long`, stress:
 
-| Run | Instructions | Recording, p50 | Seek | Reverse-continue, rare breakpoint | Reverse-continue, breakpoint in a loop |
-|---|---|---|---|---|---|
-| `bench_short`, clean | 230 | 0.4 s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
-| `bench_short`, stress | 230 | 0.3 s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
-| `bench_long`, clean | 327,727 | 475.6 s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
-| `bench_long`, stress | 327,727 | 230.8 s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
+| Run | Recordings | Instructions | Recording | Seek | Reverse-continue, rare breakpoint | Reverse-continue, breakpoint in a loop |
+|---|---|---|---|---|---|---|
+| `bench_short`, clean | 5 | 230 | 0.4 s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
+| `bench_short`, stress | 5 | 230 | 0.3 s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
+| `bench_long`, clean | 2 | 327,727 | 475.6 s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
+| `bench_long`, stress | 1 | 327,727 | 230.8 s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
 
 All of this was measured on Ubuntu 24.04 ARM64, kernel 6.8, under QEMU on an
 x86_64 host. Raw data and the exact commands: [docs/TESTING.md](docs/TESTING.md)
@@ -154,7 +158,8 @@ More: [docs/REPLAY.md](docs/REPLAY.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE
   clock or input functions (`clock_gettime`, `read`, `fgets`, ...) are
   refused with an error that names the event or the call.
 - Replay runs the program again from a checkpoint, system calls included,
-  and is checked against the recording on the general registers.
+  and is checked against the recording on the general registers, SP, PC
+  and flags.
 - Tested on Ubuntu 24.04 ARM64 (kernel 6.8, gcc 13.3.0, glibc 2.39) under
   QEMU; the runs are in [docs/TESTING.md](docs/TESTING.md).
 

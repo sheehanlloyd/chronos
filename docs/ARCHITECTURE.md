@@ -92,7 +92,7 @@ child side of `launch`), each block carrying a `// SAFETY:` comment. The
 other six crates' sources contain none. This is also why `chronos-dwarf`
 reads the ELF into an owned buffer rather than `mmap`ing it (see
 `DESIGN_NOTES.md`). Outside the debugger, the test-support crate, the
-benchmark harness and two integration tests make a few direct `libc` calls
+benchmark harness and a few integration tests make direct `libc` calls
 (`kill`, `waitpid` and similar) in `unsafe` blocks.
 
 ## Newtype discipline

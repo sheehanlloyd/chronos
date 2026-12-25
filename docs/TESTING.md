@@ -11,7 +11,7 @@ platform it was produced on. [REPRODUCE.md](REPRODUCE.md) has the setup.
 ## Lanes
 
 `make verify` runs these in order on AArch64 Linux and writes one log per
-lane to `target/evidence/`. CI runs the same list.
+lane to `target/evidence/`. CI is set up to run the same list.
 
 | Lane | Command | Checks |
 |---|---|---|
@@ -35,13 +35,14 @@ Run one file with `cargo test -p <crate> --test <name>`.
 
 | Crate | Tests | Checks |
 |---|---|---|
-| `chronos-ptrace` | `process_control` | launch, register read at entry, run to exit |
+| `chronos-ptrace` | `process_control` | launch, register read at entry, run to exit; the target's process group; a checkpoint with a signal pending or an unreadable child pid |
 | `chronos-dwarf` | `translation`, `line_table`, `die_types` | address translation for PIE and non-PIE builds, line tables, variable and type information |
 | `chronos-core` | `breakpoints`, `source_breakpoints`, `source_stepping`, `syscall_step` | live breakpoints, stepping by instruction and by line, `stepi` over a system call |
 | `chronos-core` | `backtrace`, `variables` | unwinding and `print` |
 | `chronos-record` | `replay_fidelity`, `replay_soak` | the strict replay check (below); `replay_soak` repeats it on several threads (`CHRONOS_SOAK_RUNS=5 CHRONOS_SOAK_THREADS=4 cargo test -p chronos-record --test replay_soak soak -- --ignored`) |
 | `chronos-record` | `seek`, `reverse`, `breakpoints`, `step_count` | seek results, reverse stepping and continue, engine breakpoints, one step per instruction at every checkpoint interval |
-| `chronos-record` | `refusal`, `unsupported_events` | refused imports; signals, process creation and `exec` stop a recording with a typed error |
+| `chronos-record` | `refusal`, `unsupported_events` | refused imports; a signal, a crash, a child process, a thread and `exec` each stop a recording with a typed error |
+| `chronos-record` | `outside_signals` | signals sent from outside to a session's processes: seeks and the strict check still pass, a recording in progress is rejected |
 | `chronos-record` | `lifecycle`, `memory_fault` | budgets, cancellation and process cleanup; the test-only memory fault |
 | `chronos-cli` | `breakpoints`, `session_state`, `live_smoke` | the web UI backend on real recordings; `chronos ui` over HTTP |
 | `chronos-server` | `http_api` | HTTP API, access rules and error codes against the mock backend |
@@ -163,17 +164,21 @@ cargo run --release -p chronos-bench -- --fixture long --iterations 2 --seek-sam
 
 `--mode stress --concurrency 4` runs three more recorders alongside. Each
 run's command is in `evidence/bench/<run>/command.txt`. Results in the
-QEMU guest (`evidence/bench/<run>/summary.json`, p50 / p95):
+QEMU guest (`evidence/bench/<run>/summary.json`). An iteration is one
+recording followed by its seeks and reverse-continues; the seek and
+reverse-continue columns are p50 / p95 over all of a run's samples:
 
-| Run | Steps | Checkpoints held | Recording | Seek | Reverse-continue, sparse | Reverse-continue, dense |
-|---|---|---|---|---|---|---|
-| `bench_short-clean` | 230 | 4 | 538 steps/s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
-| `bench_short-stress` | 230 | 4 | 673 steps/s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
-| `bench_long-clean` | 327,727 | 641 | 683 steps/s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
-| `bench_long-stress` | 327,727 | 641 | 1,420 steps/s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
+| Run | Iterations | Steps | Checkpoints held | Recording | Seek | Reverse-continue, sparse | Reverse-continue, dense |
+|---|---|---|---|---|---|---|---|
+| `bench_short-clean` | 5 | 230 | 4 | 538 steps/s | 39 / 67 ms | 34 / 44 ms | 37 / 67 ms |
+| `bench_short-stress` | 5 | 230 | 4 | 673 steps/s | 32 / 64 ms | 30 / 37 ms | 32 / 64 ms |
+| `bench_long-clean` | 2 | 327,727 | 641 | 683 steps/s | 281 / 593 ms | 55 / 76 ms | 397 / 590 ms |
+| `bench_long-stress` | 1 | 327,727 | 641 | 1,420 steps/s | 260 / 476 ms | 47 / 63 ms | 176 / 380 ms |
 
-`bench_short` uses the default checkpoint interval of 64 and `bench_long`
-uses 512. Seek time follows the distance from the nearest earlier
+The recording rate is the median of the five iterations for `bench_short`,
+the lower of the two (683 and 689 steps/s) for `bench_long-clean`, and the
+one recording of `bench_long-stress`. `bench_short` uses the default
+checkpoint interval of 64 and `bench_long` uses 512. Seek time follows the distance from the nearest earlier
 checkpoint: in `bench_long-clean`, 21 ms and 26 ms for targets 12 steps
 past a checkpoint, 494 ms and 645 ms for targets 507 steps past. The 641
 checkpoints of `bench_long` total 51,280 kB resident, and the debugger

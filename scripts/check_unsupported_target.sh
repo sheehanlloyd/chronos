@@ -2,7 +2,7 @@
 # Check that building the workspace for a target other than AArch64 Linux
 # fails, and fails with the message that tells the user what to do.
 #
-# Run on a host that is NOT AArch64 Linux (CI runs it on x86-64). On AArch64
+# Run on a host that is NOT AArch64 Linux (the CI workflow has it on x86-64). On AArch64
 # Linux there is nothing to check, and the script says so and exits 0.
 set -euo pipefail
 
