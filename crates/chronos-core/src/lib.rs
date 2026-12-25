@@ -27,5 +27,5 @@ pub mod vars;
 
 pub use breakpoint::{Breakpoint, BreakpointId, SourceLocation};
 pub use error::{CoreError, Result};
-pub use inferior::{Inferior, StackFrame};
+pub use inferior::{classify_stop, step_tracee, Inferior, StackFrame};
 pub use stop::{classify_sigtrap, StopReason, TrapKind};
