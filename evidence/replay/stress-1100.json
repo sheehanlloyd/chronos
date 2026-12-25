@@ -1,0 +1,859 @@
+{
+  "schema": 1,
+  "lane": "replay",
+  "engine": "chronos-record",
+  "stages": "compile, standalone, record, observe at marks, strict verify",
+  "verification": "strict: every step, start, end and checkpoint boundaries included, one attempt per step",
+  "known_bad": null,
+  "result": "pass",
+  "cases": 21,
+  "passed": 21,
+  "failed": 0,
+  "not_wired": 0,
+  "caught_known_bad": null,
+  "total_steps": 112632,
+  "marks_checked": 88,
+  "verified_points": 112653,
+  "points_by_boundary": {
+    "start": 21,
+    "checkpoint": 7028,
+    "before_checkpoint": 7029,
+    "after_checkpoint": 7048,
+    "interior": 91506,
+    "final": 21
+  },
+  "mismatches_in_passing_cases": 0,
+  "acquisition_errors_in_passing_cases": 0,
+  "retries": 0,
+  "seeds": [
+    1100,
+    1101,
+    1102,
+    1103,
+    1104,
+    1105,
+    1106,
+    1107,
+    1108,
+    1109,
+    1110,
+    1111,
+    1112,
+    1113,
+    1114,
+    1115,
+    1116,
+    1117,
+    1118,
+    1119,
+    1120
+  ],
+  "snippet_coverage": {
+    "arith": 13,
+    "array": 9,
+    "checked": 9,
+    "counter": 15,
+    "heap": 13,
+    "loop": 14,
+    "recursion": 10,
+    "switch": 11
+  },
+  "wall_seconds": 3352,
+  "compiler": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "compiler_target": "aarch64-linux-gnu",
+  "rustc_version": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+  "git_commit": "91dd170f564c4c588dd771ff1734f260cf40c060",
+  "environment": {
+    "arch": "aarch64",
+    "cpu_implementer": "0x00",
+    "kernel": "6.8.0-155-generic",
+    "os": "linux",
+    "platform_product": "QEMU Virtual Machine",
+    "platform_vendor": "QEMU",
+    "qemu_guest": true,
+    "real_arm64_hardware": "no",
+    "software_emulated_cpu": true
+  },
+  "case_reports": [
+    {
+      "seed": 1100,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "checked",
+        "arith",
+        "switch",
+        "heap",
+        "heap",
+        "heap"
+      ],
+      "total_steps": 6894,
+      "checkpoint_interval": 16,
+      "checkpoints": 431,
+      "marks_checked": 4,
+      "verified_points": 6895,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 430,
+        "before_checkpoint": 430,
+        "after_checkpoint": 431,
+        "interior": 5602,
+        "final": 1
+      },
+      "wall_ms": 167463,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1101,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "heap",
+        "switch",
+        "loop",
+        "counter",
+        "array",
+        "switch"
+      ],
+      "total_steps": 9381,
+      "checkpoint_interval": 16,
+      "checkpoints": 587,
+      "marks_checked": 5,
+      "verified_points": 9382,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 586,
+        "before_checkpoint": 586,
+        "after_checkpoint": 587,
+        "interior": 7621,
+        "final": 1
+      },
+      "wall_ms": 237833,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1102,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "array",
+        "loop",
+        "recursion",
+        "counter",
+        "recursion",
+        "loop",
+        "counter"
+      ],
+      "total_steps": 5344,
+      "checkpoint_interval": 16,
+      "checkpoints": 335,
+      "marks_checked": 4,
+      "verified_points": 5345,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 333,
+        "before_checkpoint": 334,
+        "after_checkpoint": 334,
+        "interior": 4342,
+        "final": 1
+      },
+      "wall_ms": 202490,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1103,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "heap",
+        "loop",
+        "switch",
+        "counter"
+      ],
+      "total_steps": 4754,
+      "checkpoint_interval": 16,
+      "checkpoints": 298,
+      "marks_checked": 4,
+      "verified_points": 4755,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 297,
+        "before_checkpoint": 297,
+        "after_checkpoint": 298,
+        "interior": 3861,
+        "final": 1
+      },
+      "wall_ms": 197118,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1104,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "counter",
+        "counter",
+        "counter",
+        "counter",
+        "array",
+        "arith",
+        "heap"
+      ],
+      "total_steps": 4511,
+      "checkpoint_interval": 16,
+      "checkpoints": 282,
+      "marks_checked": 4,
+      "verified_points": 4512,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 281,
+        "before_checkpoint": 281,
+        "after_checkpoint": 282,
+        "interior": 3666,
+        "final": 1
+      },
+      "wall_ms": 180355,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1105,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "heap",
+        "heap",
+        "counter",
+        "heap",
+        "array",
+        "counter",
+        "loop",
+        "recursion"
+      ],
+      "total_steps": 9897,
+      "checkpoint_interval": 16,
+      "checkpoints": 619,
+      "marks_checked": 4,
+      "verified_points": 9898,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 618,
+        "before_checkpoint": 618,
+        "after_checkpoint": 619,
+        "interior": 8041,
+        "final": 1
+      },
+      "wall_ms": 395188,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1106,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "loop",
+        "switch",
+        "switch",
+        "switch",
+        "switch",
+        "arith",
+        "counter"
+      ],
+      "total_steps": 3497,
+      "checkpoint_interval": 16,
+      "checkpoints": 219,
+      "marks_checked": 5,
+      "verified_points": 3498,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 218,
+        "before_checkpoint": 218,
+        "after_checkpoint": 219,
+        "interior": 2841,
+        "final": 1
+      },
+      "wall_ms": 114861,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1107,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "arith",
+        "recursion",
+        "loop",
+        "counter",
+        "heap",
+        "switch"
+      ],
+      "total_steps": 4825,
+      "checkpoint_interval": 16,
+      "checkpoints": 302,
+      "marks_checked": 3,
+      "verified_points": 4826,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 301,
+        "before_checkpoint": 301,
+        "after_checkpoint": 302,
+        "interior": 3920,
+        "final": 1
+      },
+      "wall_ms": 158588,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1108,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "recursion",
+        "loop",
+        "checked",
+        "loop",
+        "arith"
+      ],
+      "total_steps": 7297,
+      "checkpoint_interval": 16,
+      "checkpoints": 457,
+      "marks_checked": 4,
+      "verified_points": 7298,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 456,
+        "before_checkpoint": 456,
+        "after_checkpoint": 456,
+        "interior": 5928,
+        "final": 1
+      },
+      "wall_ms": 206720,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1109,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "counter",
+        "arith",
+        "array",
+        "loop",
+        "recursion"
+      ],
+      "total_steps": 2059,
+      "checkpoint_interval": 16,
+      "checkpoints": 129,
+      "marks_checked": 4,
+      "verified_points": 2060,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 128,
+        "before_checkpoint": 128,
+        "after_checkpoint": 129,
+        "interior": 1673,
+        "final": 1
+      },
+      "wall_ms": 52261,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1110,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "checked",
+        "counter",
+        "counter",
+        "loop",
+        "switch",
+        "switch",
+        "loop",
+        "arith"
+      ],
+      "total_steps": 7385,
+      "checkpoint_interval": 16,
+      "checkpoints": 462,
+      "marks_checked": 4,
+      "verified_points": 7386,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 461,
+        "before_checkpoint": 461,
+        "after_checkpoint": 462,
+        "interior": 6000,
+        "final": 1
+      },
+      "wall_ms": 181935,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1111,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "array",
+        "loop",
+        "checked",
+        "counter"
+      ],
+      "total_steps": 1932,
+      "checkpoint_interval": 16,
+      "checkpoints": 121,
+      "marks_checked": 4,
+      "verified_points": 1933,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 120,
+        "before_checkpoint": 120,
+        "after_checkpoint": 121,
+        "interior": 1570,
+        "final": 1
+      },
+      "wall_ms": 56710,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1112,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "heap",
+        "arith",
+        "checked",
+        "checked",
+        "switch",
+        "array"
+      ],
+      "total_steps": 4189,
+      "checkpoint_interval": 16,
+      "checkpoints": 262,
+      "marks_checked": 4,
+      "verified_points": 4190,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 261,
+        "before_checkpoint": 261,
+        "after_checkpoint": 262,
+        "interior": 3404,
+        "final": 1
+      },
+      "wall_ms": 128938,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1113,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "arith",
+        "recursion",
+        "heap",
+        "checked",
+        "heap",
+        "arith"
+      ],
+      "total_steps": 6902,
+      "checkpoint_interval": 16,
+      "checkpoints": 432,
+      "marks_checked": 5,
+      "verified_points": 6903,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 431,
+        "before_checkpoint": 431,
+        "after_checkpoint": 432,
+        "interior": 5607,
+        "final": 1
+      },
+      "wall_ms": 208310,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1114,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "arith",
+        "arith",
+        "arith",
+        "heap",
+        "loop",
+        "switch",
+        "recursion"
+      ],
+      "total_steps": 8038,
+      "checkpoint_interval": 16,
+      "checkpoints": 503,
+      "marks_checked": 5,
+      "verified_points": 8039,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 502,
+        "before_checkpoint": 502,
+        "after_checkpoint": 503,
+        "interior": 6530,
+        "final": 1
+      },
+      "wall_ms": 192871,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1115,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "heap",
+        "loop",
+        "counter",
+        "counter",
+        "loop",
+        "loop"
+      ],
+      "total_steps": 6230,
+      "checkpoint_interval": 16,
+      "checkpoints": 390,
+      "marks_checked": 3,
+      "verified_points": 6231,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 389,
+        "before_checkpoint": 389,
+        "after_checkpoint": 390,
+        "interior": 5061,
+        "final": 1
+      },
+      "wall_ms": 161944,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1116,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "counter",
+        "arith",
+        "checked",
+        "counter",
+        "switch",
+        "checked",
+        "heap",
+        "checked"
+      ],
+      "total_steps": 4712,
+      "checkpoint_interval": 16,
+      "checkpoints": 295,
+      "marks_checked": 4,
+      "verified_points": 4713,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 294,
+        "before_checkpoint": 294,
+        "after_checkpoint": 295,
+        "interior": 3828,
+        "final": 1
+      },
+      "wall_ms": 126378,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1117,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "heap",
+        "recursion",
+        "counter",
+        "checked",
+        "counter"
+      ],
+      "total_steps": 4308,
+      "checkpoint_interval": 16,
+      "checkpoints": 270,
+      "marks_checked": 5,
+      "verified_points": 4309,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 269,
+        "before_checkpoint": 269,
+        "after_checkpoint": 270,
+        "interior": 3499,
+        "final": 1
+      },
+      "wall_ms": 116594,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1118,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "recursion",
+        "counter",
+        "counter",
+        "recursion",
+        "array"
+      ],
+      "total_steps": 1820,
+      "checkpoint_interval": 16,
+      "checkpoints": 114,
+      "marks_checked": 4,
+      "verified_points": 1821,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 113,
+        "before_checkpoint": 113,
+        "after_checkpoint": 114,
+        "interior": 1479,
+        "final": 1
+      },
+      "wall_ms": 50774,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1119,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "loop",
+        "arith",
+        "switch",
+        "heap",
+        "array"
+      ],
+      "total_steps": 5143,
+      "checkpoint_interval": 16,
+      "checkpoints": 322,
+      "marks_checked": 5,
+      "verified_points": 5144,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 321,
+        "before_checkpoint": 321,
+        "after_checkpoint": 322,
+        "interior": 4178,
+        "final": 1
+      },
+      "wall_ms": 126883,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    },
+    {
+      "seed": 1120,
+      "verdict": "pass",
+      "stages_passed": [
+        "compile",
+        "standalone",
+        "record",
+        "observe",
+        "verify"
+      ],
+      "snippet_kinds": [
+        "arith",
+        "checked",
+        "switch",
+        "counter",
+        "loop",
+        "switch",
+        "recursion",
+        "loop"
+      ],
+      "total_steps": 3514,
+      "checkpoint_interval": 16,
+      "checkpoints": 220,
+      "marks_checked": 4,
+      "verified_points": 3515,
+      "points_by_boundary": {
+        "start": 1,
+        "checkpoint": 219,
+        "before_checkpoint": 219,
+        "after_checkpoint": 220,
+        "interior": 2855,
+        "final": 1
+      },
+      "wall_ms": 88117,
+      "failed_stage": null,
+      "failure": null,
+      "first_differing_step": null,
+      "artifact_dir": null
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "test": "replay_fidelity::gate_a_corrupted_replay_fails_strict",
+  "environment": {
+    "arch": "aarch64",
+    "kernel": "6.8.0-155-generic",
+    "platform_vendor": "QEMU",
+    "software_emulated_cpu": true,
+    "real_arm64_hardware": "no"
+  },
+  "fixture": "loop_counter",
+  "deliberate_fault": "low bit of x27 flipped in the replay process after replay step 503",
+  "runs": [
+    { "mode": "strict", "points_checked": 1007, "failed_points": 9, "mismatching_fields": 9, "acquisition_errors": 0, "retries": 0, "passes_strict_lane": false, "reported_as": "STRICT FAIL (9 point(s) failed: 9 mismatching field(s), 0 acquisition error(s))" }
+  ]
+}
