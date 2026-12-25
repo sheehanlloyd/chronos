@@ -116,5 +116,6 @@ timekeeping page with ordinary loads. Input functions (`read`, `fgets`,
 While recording, each stop is classified. Signal delivery (including a crash
 such as SIGSEGV), thread or process creation, `exec` and the target's own
 `brk` instructions stop the recording with `Unsupported`. Examples:
-`signal_self`, `fork_child`; test: `unsupported_events.rs`. The same events
+`signal_self`, `null_deref`, `fork_child`, `thread_create`, `exec_self`;
+test: `unsupported_events.rs`. The same events
 during a replay fail the move and leave the session where it was.

@@ -1,9 +1,12 @@
 //! The supported-target rules are enforced while recording.
 //!
 //! While recording, a step either completes one instruction or the recording is
-//! rejected with an error naming what happened. A signal delivered to the target
-//! and a process created by the target are the two cases shown here. The
-//! import-list refusals are covered too, with the wording of their messages.
+//! rejected with an error naming what happened. The cases shown here, each with
+//! its own fixture: a signal the target raises, a crash, a child process, a
+//! second thread and an `exec`. None of these fixtures imports a function on
+//! the refusal list, so each is launched and is rejected at the step where the
+//! event happens. The import-list refusals are covered too, with the wording
+//! of their messages.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
@@ -70,6 +73,74 @@ fn a_fork_during_recording_is_rejected_by_name() {
     }
     // Neither the target nor the child it forked is left behind.
     assert_no_descendants("after the rejected fork recording");
+}
+
+/// Record `name` towards `line` of its source and return the step, event and
+/// explanation of the rejection it must end in.
+fn rejection(name: &str, line: u64) -> (u64, UnsupportedEvent, String) {
+    match Recorder::record_until(&example(name), &[], &format!("{name}.c"), line) {
+        Err(RecordError::Unsupported {
+            step,
+            event,
+            detail,
+        }) => (step, event, detail),
+        Ok(rec) => panic!(
+            "recording {name} must be rejected, got {} steps",
+            rec.total_steps()
+        ),
+        Err(other) => panic!("expected Unsupported for {name}, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_new_thread_during_recording_is_rejected_by_name() {
+    let _guard = serial();
+    // thread_create.c starts a thread before its printf.
+    let (step, event, detail) = rejection("thread_create", 19);
+    assert_eq!(event, UnsupportedEvent::ProcessCreation);
+    assert!(step > 0, "rejected at a real step, got {step}");
+    assert!(
+        detail.contains("single-threaded"),
+        "states the supported scope: {detail}"
+    );
+    // Neither the target nor the thread it started is left behind.
+    assert_no_descendants("after the rejected thread recording");
+}
+
+#[test]
+fn an_exec_during_recording_is_rejected_by_name() {
+    let _guard = serial();
+    // exec_self.c replaces its image with a second copy of itself.
+    let (step, event, detail) = rejection("exec_self", 12);
+    assert_eq!(event, UnsupportedEvent::Exec);
+    assert!(step > 0, "rejected at a real step, got {step}");
+    assert!(
+        detail.contains("new program image"),
+        "says what cannot be followed: {detail}"
+    );
+    assert_no_descendants("after the rejected exec recording");
+}
+
+#[test]
+fn a_crash_during_recording_is_rejected_by_name() {
+    let _guard = serial();
+    // null_deref.c reads through a null pointer before its printf.
+    let (step, event, detail) = rejection("null_deref", 11);
+    assert_eq!(event, UnsupportedEvent::Signal(libc::SIGSEGV));
+    assert!(step > 0, "rejected at a real step, got {step}");
+    assert!(detail.contains("crash"), "explains why: {detail}");
+    let message = RecordError::Unsupported {
+        step,
+        event,
+        detail,
+    }
+    .to_string();
+    assert!(
+        message.contains(&format!("signal {}", libc::SIGSEGV))
+            && message.contains(&format!("step {step}")),
+        "user-facing message names the signal and the step: {message}"
+    );
+    assert_no_descendants("after the rejected crash recording");
 }
 
 #[test]

@@ -45,6 +45,8 @@ Changes since commit `e91fbd7`.
 - Benchmark harness with short and long example programs.
 - Tests for seek results, unsupported events, budgets, process cleanup and
   breakpoints.
+- Fixtures that start a thread, call `exec` and crash, each rejected with
+  its typed error.
 
 ### CLI and web UI
 
