@@ -36,6 +36,14 @@ pub struct HostMeta {
     pub rustc_version: String,
     /// Best-effort virtualisation or emulation detection.
     pub virtualization: Virtualization,
+    /// One plain sentence on what kind of machine the numbers come from,
+    /// derived from the detection above: whether this is real AArch64
+    /// hardware, a virtual machine, or a software-emulated CPU.
+    pub measured_on: String,
+    /// What the person running the benchmark said about the machine
+    /// (`--environment`), verbatim. The tool cannot see through an
+    /// emulator to the machine underneath; this is where that is stated.
+    pub declared_environment: Option<String>,
     /// Git commit of the working tree, if available.
     pub git_commit: Option<String>,
     /// True when the working tree has uncommitted changes.
@@ -180,8 +188,27 @@ fn glibc_version() -> String {
     "not glibc".to_string()
 }
 
+/// The sentence stored as [`HostMeta::measured_on`].
+pub fn measured_on(machine: &str, virtualization: &Virtualization) -> String {
+    match virtualization.verdict.as_str() {
+        "emulated" => format!(
+            "SOFTWARE EMULATION: the {machine} CPU is a QEMU software model (TCG), not real \
+             {machine} hardware. Timings here are those of an emulator and say nothing about \
+             real hardware."
+        ),
+        "virtual-machine" => format!(
+            "VIRTUAL MACHINE: a hypervisor or emulator was detected on this {machine} machine; \
+             whether the CPU is emulated could not be determined. Not a bare-metal measurement."
+        ),
+        _ => format!(
+            "No virtualisation or emulation was detected on this {machine} machine (detection \
+             is best effort)."
+        ),
+    }
+}
+
 /// Collect the description of this machine.
-pub fn collect() -> HostMeta {
+pub fn collect(declared_environment: Option<String>) -> HostMeta {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let (uname_sysname, uname_machine, uname_release) = uname();
     let git_commit = first_line_of("git", &["rev-parse", "HEAD"]);
@@ -191,7 +218,14 @@ pub fn collect() -> HostMeta {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| !o.stdout.is_empty());
+    let virtualization = detect_virtualization(
+        &cpuinfo,
+        &read_trimmed("/sys/class/dmi/id/sys_vendor"),
+        &read_trimmed("/sys/class/dmi/id/product_name"),
+    );
     HostMeta {
+        measured_on: measured_on(&uname_machine, &virtualization),
+        declared_environment,
         uname_sysname,
         uname_machine,
         uname_release,
@@ -200,11 +234,7 @@ pub fn collect() -> HostMeta {
         glibc_version: glibc_version(),
         gcc_version: first_line_of("gcc", &["--version"]).unwrap_or_else(|| "unknown".to_string()),
         rustc_version: crate::RUSTC_VERSION.to_string(),
-        virtualization: detect_virtualization(
-            &cpuinfo,
-            &read_trimmed("/sys/class/dmi/id/sys_vendor"),
-            &read_trimmed("/sys/class/dmi/id/product_name"),
-        ),
+        virtualization,
         git_commit,
         git_dirty,
     }
@@ -254,10 +284,33 @@ mod tests {
     }
 
     #[test]
+    fn an_emulated_cpu_is_never_described_as_hardware() {
+        let emulated = Virtualization {
+            verdict: "emulated".to_string(),
+            evidence: Vec::new(),
+        };
+        let text = measured_on("aarch64", &emulated);
+        assert!(text.starts_with("SOFTWARE EMULATION"), "{text}");
+        assert!(text.contains("not real aarch64 hardware"), "{text}");
+        let vm = Virtualization {
+            verdict: "virtual-machine".to_string(),
+            evidence: Vec::new(),
+        };
+        assert!(measured_on("aarch64", &vm).starts_with("VIRTUAL MACHINE"));
+        let none = Virtualization {
+            verdict: "none-detected".to_string(),
+            evidence: Vec::new(),
+        };
+        assert!(measured_on("aarch64", &none).contains("best effort"));
+    }
+
+    #[test]
     fn collected_metadata_is_filled_in() {
         // Runs git and gcc; keep clear of tests that watch child processes.
         let _guard = chronos_tests::process_test_guard();
-        let m = collect();
+        let m = collect(Some("a test machine".to_string()));
+        assert_eq!(m.declared_environment.as_deref(), Some("a test machine"));
+        assert!(m.measured_on.contains(&m.uname_machine));
         assert_eq!(m.uname_sysname, "Linux");
         assert_eq!(m.uname_machine, std::env::consts::ARCH);
         assert!(!m.uname_release.is_empty());

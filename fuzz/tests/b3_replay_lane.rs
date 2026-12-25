@@ -18,7 +18,7 @@ use chronos_fuzz::replay_gen::{
 use chronos_fuzz::Toolchain;
 use chronos_tests::engine::fake::{FakeEngine, Timeline};
 use chronos_tests::engine::{Fault, Location, UnwiredEngine};
-use chronos_tests::obs::{FieldMismatch, Mutation};
+use chronos_tests::obs::FieldMismatch;
 use chronos_tests::process_test_guard;
 
 fn config(dir: &std::path::Path) -> ReplayConfig {
@@ -32,6 +32,7 @@ fn config(dir: &std::path::Path) -> ReplayConfig {
         known_bad: None,
         extra_cflags: Vec::new(),
         verbose: false,
+        checkpoint_interval: None,
     }
 }
 
@@ -66,10 +67,24 @@ fn faithful_engine_passes_all_engine_stages_and_is_closed() {
     let program = generate_replay_program(5);
     let engine = FakeEngine::new(faithful_timeline(&program));
     let case = case_without_binary(program.clone());
-    let report = check_with_engine(&engine, &case, None).expect("faithful recording passes");
+    let report = check_with_engine(&engine, &case, None, None).expect("faithful recording passes");
     assert_eq!(report.marks_checked as usize, program.marks.len() + 1);
     assert_eq!(report.total_steps, 100 * (program.marks.len() as u64 + 1));
-    assert_eq!(report.verified_steps, report.total_steps);
+    assert_eq!(report.verified_points, report.total_steps + 1);
+    assert_eq!(
+        report.by_boundary.values().sum::<u64>(),
+        report.verified_points
+    );
+    // Recorded once with the engine's interval to learn the length, then
+    // again with the interval chosen for it; both sessions were closed.
+    assert_eq!(report.checkpoint_interval, 16);
+    assert_eq!(engine.counters.records.get(), 2);
+    assert_eq!(engine.counters.closes.get(), 2);
+
+    // With an explicit interval there is a single recording.
+    let engine = FakeEngine::new(faithful_timeline(&program));
+    let report = check_with_engine(&engine, &case, None, Some(64)).expect("passes");
+    assert_eq!(report.checkpoint_interval, 64);
     assert_eq!(engine.counters.records.get(), 1);
     assert_eq!(engine.counters.closes.get(), 1);
 }
@@ -86,7 +101,7 @@ fn wrong_value_at_a_mark_fails_observe_with_step_and_fields() {
         &[("chk", &second.value.wrapping_add(7).to_string())],
     );
     let engine = FakeEngine::new(timeline);
-    let failure = check_with_engine(&engine, &case_without_binary(program.clone()), None)
+    let failure = check_with_engine(&engine, &case_without_binary(program.clone()), None, None)
         .expect_err("a wrong value must fail");
     assert_eq!(failure.stage, Stage::Observe);
     assert!(!failure.not_wired);
@@ -99,7 +114,11 @@ fn wrong_value_at_a_mark_fails_observe_with_step_and_fields() {
             actual: second.value.wrapping_add(7).to_string(),
         }]
     );
-    assert_eq!(engine.counters.closes.get(), 1, "session closed on failure");
+    assert_eq!(
+        engine.counters.closes.get(),
+        engine.counters.records.get(),
+        "every session closed on failure"
+    );
 }
 
 #[test]
@@ -108,7 +127,8 @@ fn a_mark_that_is_never_reached_fails_observe() {
     let mut timeline = faithful_timeline(&program);
     timeline.steps[100].at.clear();
     let engine = FakeEngine::new(timeline);
-    let failure = check_with_engine(&engine, &case_without_binary(program), None).unwrap_err();
+    let failure =
+        check_with_engine(&engine, &case_without_binary(program), None, None).unwrap_err();
     assert_eq!(failure.stage, Stage::Observe);
     assert!(
         failure.reason.contains("never reached"),
@@ -123,14 +143,12 @@ fn injected_faults_are_caught_at_their_stage() {
     let engine = FakeEngine::new(faithful_timeline(&program));
     let case = case_without_binary(program);
 
-    let misreport = Fault::Misreport(Mutation::Var("chk".into()));
-    let failure = check_with_engine(&engine, &case, Some(&misreport)).unwrap_err();
+    let failure = check_with_engine(&engine, &case, Some(KnownBad::Observation), None).unwrap_err();
     assert_eq!(failure.stage, Stage::Observe);
     assert_eq!(failure.first_differing_step, Some(100));
     assert_eq!(failure.mismatches[0].field, "var:chk");
 
-    let corrupt = Fault::CorruptReplay { step: 0 };
-    let failure = check_with_engine(&engine, &case, Some(&corrupt)).unwrap_err();
+    let failure = check_with_engine(&engine, &case, Some(KnownBad::Replay), None).unwrap_err();
     assert_eq!(failure.stage, Stage::Verify);
     let total = 100 * (case.program.marks.len() as u64 + 1);
     assert_eq!(failure.first_differing_step, Some(total / 2));
@@ -140,7 +158,7 @@ fn injected_faults_are_caught_at_their_stage() {
 #[test]
 fn missing_engine_is_reported_as_not_wired_never_as_a_pass() {
     let program = generate_replay_program(3);
-    let failure = check_with_engine(&UnwiredEngine, &case_without_binary(program), None)
+    let failure = check_with_engine(&UnwiredEngine, &case_without_binary(program), None, None)
         .expect_err("no engine, no pass");
     assert!(failure.not_wired);
     assert_eq!(failure.stage, Stage::Record);
@@ -152,7 +170,8 @@ fn engine_refusal_is_a_failure_not_a_skip() {
     let program = generate_replay_program(3);
     let mut engine = FakeEngine::new(faithful_timeline(&program));
     engine.refuse = Some("target imports `read`".into());
-    let failure = check_with_engine(&engine, &case_without_binary(program), None).unwrap_err();
+    let failure =
+        check_with_engine(&engine, &case_without_binary(program), None, None).unwrap_err();
     assert_eq!(failure.stage, Stage::Record);
     assert!(!failure.not_wired);
     assert!(failure.reason.contains("refused"));

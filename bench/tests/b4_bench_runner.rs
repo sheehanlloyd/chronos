@@ -195,7 +195,7 @@ fn report_files_carry_samples_budgets_and_host_description() {
     let f = fixture();
     let b = budgets();
     let out = run(&FakeEngine::new(timeline(&f)), &f, &b).unwrap();
-    let host = meta::collect();
+    let host = meta::collect(None);
     let report = Report {
         schema: 1,
         tool: "chronos-bench",
@@ -283,7 +283,7 @@ fn stress_mode_is_recorded_in_the_report() {
     let json = serde_json::to_value(&b).unwrap();
     assert_eq!(json["mode"], "stress");
     assert_eq!(json["concurrency"], 4);
-    let notes = standard_notes(&b, &meta::collect());
+    let notes = standard_notes(&b, &meta::collect(None));
     assert!(notes
         .iter()
         .any(|n| n.contains("stress with 4 recorder(s)")));

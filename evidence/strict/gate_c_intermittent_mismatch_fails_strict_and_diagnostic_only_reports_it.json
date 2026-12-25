@@ -1,0 +1,18 @@
+{
+  "test": "replay_fidelity::gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it",
+  "environment": {
+    "arch": "aarch64",
+    "kernel": "6.8.0-155-generic",
+    "platform_vendor": "QEMU",
+    "software_emulated_cpu": true,
+    "real_arm64_hardware": "no"
+  },
+  "fixture": "loop_counter",
+  "deliberate_fault": "x5 misread at step 503 on the first state read only",
+  "runs": [
+    { "mode": "strict", "points_checked": 1007, "failed_points": 1, "mismatching_fields": 1, "acquisition_errors": 0, "retries": 0, "passes_strict_lane": false, "reported_as": "STRICT FAIL (1 point(s) failed: 1 mismatching field(s), 0 acquisition error(s))" },
+    { "mode": "strict", "points_checked": 1007, "failed_points": 1, "mismatching_fields": 1, "acquisition_errors": 0, "retries": 0, "passes_strict_lane": false, "reported_as": "STRICT FAIL (1 point(s) failed: 1 mismatching field(s), 0 acquisition error(s))" },
+    { "mode": "strict", "points_checked": 1007, "failed_points": 1, "mismatching_fields": 1, "acquisition_errors": 0, "retries": 0, "passes_strict_lane": false, "reported_as": "STRICT FAIL (1 point(s) failed: 1 mismatching field(s), 0 acquisition error(s))" },
+    { "mode": "diagnostic (up to 3 attempts)", "points_checked": 1007, "failed_points": 0, "mismatching_fields": 1, "acquisition_errors": 0, "retries": 1, "passes_strict_lane": false, "reported_as": "DIAGNOSTIC (up to 3 attempts; not a strict-lane result): 1 point(s) matched after 1 retries, 0 point(s) never matched" }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "each_reported_alone": true,
+  "environment": {
+    "arch": "aarch64",
+    "cpu_implementer": "0x00",
+    "kernel": "6.8.0-155-generic",
+    "os": "linux",
+    "platform_product": "QEMU Virtual Machine",
+    "platform_vendor": "QEMU",
+    "qemu_guest": true,
+    "real_arm64_hardware": "no",
+    "software_emulated_cpu": true
+  },
+  "fields_changed": [
+    "flag:c",
+    "flag:n",
+    "flag:v",
+    "flag:z",
+    "reg:x10",
+    "reg:x11",
+    "reg:x9",
+    "var:i",
+    "var:node->acc",
+    "var:node->delta",
+    "var:node->id",
+    "var:obs_global",
+    "var:obs_local",
+    "var:obs_marker"
+  ],
+  "kind": "comparator self-test, not engine fault",
+  "test": "b2_obs_state_engine::comparator_self_test_reports_exactly_the_changed_field"
+}

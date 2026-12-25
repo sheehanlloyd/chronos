@@ -9,20 +9,31 @@
 //! tested without the engine, and the engine can be attached later by
 //! implementing two traits.
 //!
-//! Until that happens the only implementations are [`UnwiredEngine`],
-//! which refuses with [`EngineError::NotWired`] (a refusal, never a
-//! pass), and [`fake::FakeEngine`], a scripted stand-in used to test the
+//! On AArch64 Linux [`attached_engine`] returns the real recorder
+//! (`real::ChronosEngine`, a thin adapter over `chronos_record::Recorder`).
+//! On every other host it returns [`UnwiredEngine`], which refuses with
+//! [`EngineError::NotWired`] (a refusal that names the host, never a
+//! pass). [`fake::FakeEngine`] is a scripted stand-in used to test the
 //! tooling itself.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+use serde::Serialize;
 
 use crate::obs::{FieldMismatch, Mutation, Nzcv, Observation};
 
 /// Why an engine call did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EngineError {
-    /// No real engine is attached to this build of the tooling.
-    #[error("engine oracle not wired: this build has no recording engine attached, so nothing was recorded or replayed")]
+    /// No real engine is attached to this build of the tooling: the
+    /// recorder exists only on AArch64 Linux.
+    #[error(
+        "engine oracle not wired: not run on this architecture ({}-{}); the recording engine \
+         exists only on aarch64-linux, so nothing was recorded or replayed",
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    )]
     NotWired,
     /// The engine declined to record the program (for example because it
     /// imports something that cannot be replayed).
@@ -31,6 +42,24 @@ pub enum EngineError {
     /// The engine does not offer the requested operation.
     #[error("engine does not support: {0}")]
     Unsupported(String),
+    /// A state read was asked for at the terminal point of a recording
+    /// that ran to the program's exit. There is no process there.
+    #[error("no live state at step {step}: the program exited there with status {code}")]
+    NoLiveState {
+        /// The terminal step.
+        step: u64,
+        /// The recorded exit status.
+        code: i32,
+    },
+    /// The engine would not move to a step because the replayed state
+    /// there does not match the recording. The session stays where it was.
+    #[error("replay diverged at step {step}: {detail}")]
+    Diverged {
+        /// The step at which the difference was found.
+        step: u64,
+        /// What differed, in the engine's words.
+        detail: String,
+    },
     /// Any other engine failure.
     #[error("engine error: {0}")]
     Failed(String),
@@ -145,35 +174,334 @@ impl Registers {
     }
 }
 
-/// Result of a strict verification of a recording: replay every step
-/// and compare it with what was recorded.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Where a step sits relative to the recording's checkpoints. When
+/// several apply the first in this order wins: start, final, checkpoint,
+/// before-checkpoint, after-checkpoint, interior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Boundary {
+    /// Step 0.
+    Start,
+    /// A step at which a checkpoint is held (other than step 0).
+    Checkpoint,
+    /// The step just before a checkpoint step.
+    BeforeCheckpoint,
+    /// The step just after a checkpoint step.
+    AfterCheckpoint,
+    /// Any other step.
+    Interior,
+    /// The last step of the recording.
+    Final,
+}
+
+impl Boundary {
+    /// Every class, in report order.
+    pub const ALL: [Boundary; 6] = [
+        Boundary::Start,
+        Boundary::Checkpoint,
+        Boundary::BeforeCheckpoint,
+        Boundary::AfterCheckpoint,
+        Boundary::Interior,
+        Boundary::Final,
+    ];
+
+    /// Snake-case name for reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Boundary::Start => "start",
+            Boundary::Checkpoint => "checkpoint",
+            Boundary::BeforeCheckpoint => "before_checkpoint",
+            Boundary::AfterCheckpoint => "after_checkpoint",
+            Boundary::Interior => "interior",
+            Boundary::Final => "final",
+        }
+    }
+
+    /// Classify `step` from the checkpoint steps and the last step of a
+    /// recording. This restates the rule independently of the engine so
+    /// the engine's own classification can be checked against it.
+    pub fn classify(step: u64, total_steps: u64, checkpoint_steps: &[u64]) -> Boundary {
+        let is_cp = |s: u64| checkpoint_steps.contains(&s);
+        if step == 0 {
+            Boundary::Start
+        } else if step == total_steps {
+            Boundary::Final
+        } else if is_cp(step) {
+            Boundary::Checkpoint
+        } else if is_cp(step + 1) {
+            Boundary::BeforeCheckpoint
+        } else if is_cp(step - 1) {
+            Boundary::AfterCheckpoint
+        } else {
+            Boundary::Interior
+        }
+    }
+
+    /// How many steps of a recording fall in each class.
+    pub fn census(total_steps: u64, checkpoint_steps: &[u64]) -> BTreeMap<Boundary, u64> {
+        let mut out = BTreeMap::new();
+        for step in 0..=total_steps {
+            *out.entry(Boundary::classify(step, total_steps, checkpoint_steps))
+                .or_insert(0) += 1;
+        }
+        out
+    }
+}
+
+/// How a verification pass treats a point that does not match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyMode {
+    /// One attempt per point; any mismatch or acquisition error fails.
+    /// This is the only mode a required lane may use.
+    Strict,
+    /// Up to `max_attempts` attempts per point. For diagnosis only: a
+    /// point that matches on a later attempt is reported as "matched
+    /// after retries", which is not a strict pass.
+    Diagnostic {
+        /// Attempts per point.
+        max_attempts: u32,
+    },
+}
+
+/// One register field of one replay attempt that differed from the
+/// recording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StepMismatch {
+    /// The step.
+    pub step: u64,
+    /// Its boundary class.
+    pub boundary: Boundary,
+    /// `x0`..`x30`, `sp`, `pc`, `nzcv` or `digest`.
+    pub field: String,
+    /// The recorded value.
+    pub expected: u64,
+    /// The replayed value.
+    pub actual: u64,
+    /// Which attempt at this step produced it, from 1.
+    pub attempt: u32,
+}
+
+/// Result of verifying a recording: every step is rebuilt by replay and
+/// its registers are compared with what was recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerifyReport {
-    /// How many steps were compared.
-    pub steps_checked: u64,
-    /// The first step whose replayed state differs, if any.
-    pub first_differing_step: Option<u64>,
-    /// The differing fields at that step.
-    pub mismatches: Vec<FieldMismatch>,
+    /// The mode the pass ran in.
+    pub mode: VerifyMode,
+    /// Distinct steps checked.
+    pub points_checked: u64,
+    /// Steps checked per boundary class.
+    pub by_boundary: BTreeMap<Boundary, u64>,
+    /// Every differing field of every attempt that did not match.
+    pub mismatches: Vec<StepMismatch>,
+    /// Attempts in which the state could not be acquired at all (replay
+    /// did not complete, or the read failed): `(step, error)`. These are
+    /// not mismatches and are never treated as zeroes.
+    pub acquisition_errors: Vec<(u64, String)>,
+    /// Attempts beyond the first, over all steps. Always 0 when strict.
+    pub retries: u64,
+    /// Steps for which no attempt matched.
+    pub failed_points: Vec<u64>,
+}
+
+impl Default for VerifyReport {
+    fn default() -> Self {
+        Self {
+            mode: VerifyMode::Strict,
+            points_checked: 0,
+            by_boundary: BTreeMap::new(),
+            mismatches: Vec::new(),
+            acquisition_errors: Vec::new(),
+            retries: 0,
+            failed_points: Vec::new(),
+        }
+    }
 }
 
 impl VerifyReport {
-    /// True when no step differed.
+    /// True only when every step matched on its first and only needed
+    /// attempt: no mismatch and no acquisition error anywhere. A
+    /// diagnostic pass that needed a retry is not clean.
     pub fn is_clean(&self) -> bool {
-        self.first_differing_step.is_none() && self.mismatches.is_empty()
+        self.mismatches.is_empty()
+            && self.acquisition_errors.is_empty()
+            && self.failed_points.is_empty()
+    }
+
+    /// True when this was a strict pass and it is clean. The only
+    /// outcome that counts as passing the strict lane.
+    pub fn strict_pass(&self) -> bool {
+        self.mode == VerifyMode::Strict && self.is_clean()
+    }
+
+    /// The earliest step with a mismatch, an acquisition error or no
+    /// matching attempt.
+    pub fn first_differing_step(&self) -> Option<u64> {
+        self.mismatches
+            .iter()
+            .map(|m| m.step)
+            .chain(self.acquisition_errors.iter().map(|(s, _)| *s))
+            .chain(self.failed_points.iter().copied())
+            .min()
+    }
+
+    /// Steps that had a failed attempt (mismatch or acquisition error).
+    pub fn troubled_points(&self) -> Vec<u64> {
+        let mut steps: Vec<u64> = self
+            .mismatches
+            .iter()
+            .map(|m| m.step)
+            .chain(self.acquisition_errors.iter().map(|(s, _)| *s))
+            .collect();
+        steps.sort_unstable();
+        steps.dedup();
+        steps
+    }
+
+    /// Steps that failed at least one attempt and then matched on a
+    /// later one. Only a diagnostic pass can have any.
+    pub fn matched_after_retry(&self) -> Vec<u64> {
+        self.troubled_points()
+            .into_iter()
+            .filter(|s| !self.failed_points.contains(s))
+            .collect()
+    }
+
+    /// Steps with at least one mismatching field.
+    pub fn mismatched_points(&self) -> u64 {
+        let mut steps: Vec<u64> = self.mismatches.iter().map(|m| m.step).collect();
+        steps.sort_unstable();
+        steps.dedup();
+        steps.len() as u64
+    }
+
+    /// The differing fields at the first troubled step, in the form the
+    /// observation comparison uses (`reg:x9`, `reg:nzcv`, ...).
+    pub fn first_field_mismatches(&self) -> Vec<FieldMismatch> {
+        let Some(first) = self.first_differing_step() else {
+            return Vec::new();
+        };
+        let mut out: Vec<FieldMismatch> = self
+            .mismatches
+            .iter()
+            .filter(|m| m.step == first)
+            .map(|m| FieldMismatch {
+                field: format!("reg:{}", m.field),
+                expected: format!("{:#x}", m.expected),
+                actual: format!("{:#x}", m.actual),
+            })
+            .collect();
+        out.extend(
+            self.acquisition_errors
+                .iter()
+                .filter(|(s, _)| *s == first)
+                .map(|(_, e)| FieldMismatch {
+                    field: "acquisition".to_string(),
+                    expected: "state at this step".to_string(),
+                    actual: format!("<unavailable: {e}>"),
+                }),
+        );
+        out
+    }
+
+    /// One line for logs: counts by class, mismatches, acquisition
+    /// errors, retries, and what the outcome is called.
+    pub fn summary_line(&self) -> String {
+        let classes: Vec<String> = Boundary::ALL
+            .iter()
+            .map(|b| {
+                format!(
+                    "{}={}",
+                    b.name(),
+                    self.by_boundary.get(b).copied().unwrap_or(0)
+                )
+            })
+            .collect();
+        let outcome = match self.mode {
+            VerifyMode::Strict if self.is_clean() => "STRICT PASS".to_string(),
+            VerifyMode::Strict => "STRICT FAIL".to_string(),
+            VerifyMode::Diagnostic { .. } if self.is_clean() => {
+                "diagnostic: every point matched first time (not a strict-lane result)".to_string()
+            }
+            VerifyMode::Diagnostic { .. } if self.failed_points.is_empty() => format!(
+                "diagnostic: {} point(s) matched after {} retries (NOT a strict pass)",
+                self.matched_after_retry().len(),
+                self.retries
+            ),
+            VerifyMode::Diagnostic { .. } => format!(
+                "diagnostic: {} point(s) never matched, {} retries (NOT a strict pass)",
+                self.failed_points.len(),
+                self.retries
+            ),
+        };
+        format!(
+            "points={} [{}] mismatched_points={} mismatching_fields={} acquisition_errors={} retries={} -> {outcome}",
+            self.points_checked,
+            classes.join(" "),
+            self.mismatched_points(),
+            self.mismatches.len(),
+            self.acquisition_errors.len(),
+            self.retries,
+        )
     }
 }
 
 /// A deliberate defect, used to show that a check fails when it should.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
-    /// From now on the engine misreports one observed field (a printed
-    /// variable, a register or a flag). Observation checks must fail.
+    /// The reported value of one observed field is changed after the
+    /// engine produced it. This is a self-test of the comparison, not an
+    /// engine fault: only the scripted fake supports it and the real
+    /// engine refuses it as unsupported.
     Misreport(Mutation),
-    /// The replayed state is disturbed at `step` so that it no longer
-    /// matches the recording. Strict verification must fail at that step.
+    /// The replayed process is damaged as replay completes `step`, so
+    /// its registers no longer match the recording there. Strict
+    /// verification must fail at that step. `step` must not be 0 or a
+    /// checkpoint step (replay never executes those to arrive at them);
+    /// see [`replayed_step_near`].
     CorruptReplay {
         /// The step at which replay goes wrong.
+        step: u64,
+    },
+    /// Like [`Fault::CorruptReplay`] with the register chosen: after
+    /// replay completes `step`, `xor` is flipped into general register
+    /// `reg` of the replayed process itself. Real damage that carries
+    /// forward.
+    CorruptRegister {
+        /// The replay step (not 0, not a checkpoint step).
+        step: u64,
+        /// Register index, 0 to 30.
+        reg: usize,
+        /// Bits to flip.
+        xor: u64,
+    },
+    /// The low bit of the first byte of the variable `expr` is flipped
+    /// in the memory of every replayed process that reaches `step`.
+    /// Real damage: the engine compares registers only, so it still
+    /// moves to `step`, and what `print` shows there is wrong.
+    CorruptVariable {
+        /// The step at which the stored value goes wrong.
+        step: u64,
+        /// The variable, as it would be printed (`obs_global`, `node->acc`).
+        expr: String,
+    },
+    /// The state the engine reads at `step` has `xor` flipped into
+    /// register `reg`, without touching the process. With
+    /// `attempts: Some(n)` only the first `n` reads are wrong (an
+    /// intermittent mismatch); with `None` every read is.
+    PerturbRead {
+        /// The step.
+        step: u64,
+        /// Register index, 0 to 30.
+        reg: usize,
+        /// Bits to flip.
+        xor: u64,
+        /// How many reads to disturb; `None` for all.
+        attempts: Option<u32>,
+    },
+    /// Every state read at `step` fails: the state is unavailable.
+    FailRead {
+        /// The step.
         step: u64,
     },
 }
@@ -191,6 +519,8 @@ pub struct SessionStats {
     pub live_pid: Option<i32>,
     /// Recorded timer reads.
     pub timer_reads: u64,
+    /// Recorded steps that were system calls.
+    pub syscall_steps: u64,
     /// Exit code of the program, when the recording ran to its exit.
     pub exit_code: Option<i32>,
 }
@@ -232,10 +562,19 @@ pub trait Session {
     fn print(&mut self, expr: &str) -> Result<String, EngineError>;
     /// The registers at the cursor.
     fn registers(&mut self) -> Result<Registers, EngineError>;
-    /// Replay the whole recording and compare every step.
-    fn verify_strict(&mut self) -> Result<VerifyReport, EngineError>;
+    /// Rebuild every step of the recording by replay (stride 1, start,
+    /// end and checkpoint boundaries included) and compare it with what
+    /// was recorded. The cursor does not move.
+    fn verify(&mut self, mode: VerifyMode) -> Result<VerifyReport, EngineError>;
+    /// [`Session::verify`] with one attempt per step.
+    fn verify_strict(&mut self) -> Result<VerifyReport, EngineError> {
+        self.verify(VerifyMode::Strict)
+    }
     /// Arm a deliberate defect.
     fn inject_fault(&mut self, fault: &Fault) -> Result<(), EngineError>;
+    /// Disarm every defect armed so far. A process already positioned
+    /// keeps whatever damage it has until the cursor moves.
+    fn clear_faults(&mut self) -> Result<(), EngineError>;
     /// Numbers describing the session.
     fn stats(&self) -> SessionStats;
     /// End the session and release every process it holds.
@@ -259,11 +598,47 @@ impl Engine for UnwiredEngine {
 
 /// The engine attached to this build of the tooling.
 ///
-/// This is the single place where a real engine gets plugged in: the
-/// fuzz replay lane and the benchmark harness both ask here. Nothing is
-/// attached yet, so the answer is [`UnwiredEngine`].
+/// This is the single place where the real engine is plugged in: the
+/// observation tests, the fuzz replay lane and the benchmark harness all
+/// ask here. On AArch64 Linux it is the Chronos recorder; anywhere else
+/// it is [`UnwiredEngine`], because the recorder cannot run there.
 pub fn attached_engine() -> Box<dyn Engine> {
-    Box::new(UnwiredEngine)
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    {
+        Box::new(real::ChronosEngine)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]
+    {
+        Box::new(UnwiredEngine)
+    }
+}
+
+/// The first step at or after `wanted` (and at least 1) that replay
+/// actually executes to arrive at: not step 0 and not a checkpoint step.
+/// `None` when the recording has no such step.
+pub fn replayed_step_near(stats: &SessionStats, wanted: u64) -> Option<u64> {
+    (wanted.max(1)..=stats.total_steps).find(|s| !stats.checkpoint_steps.contains(s))
+}
+
+/// The parts of the engine's description of a register divergence,
+/// "`<field>` is `<actual>`, the recording has `<expected>`", as
+/// `(field, expected, actual)`.
+pub fn parse_divergence(detail: &str) -> Option<(String, u64, u64)> {
+    let (field, rest) = detail.split_once(" is ")?;
+    let (actual, expected) = rest.split_once(", the recording has ")?;
+    let hex = |t: &str| u64::from_str_radix(t.trim().strip_prefix("0x")?, 16).ok();
+    Some((field.trim().to_string(), hex(expected)?, hex(actual)?))
+}
+
+/// The address in the text `print` shows for a pointer (`&expr`): the
+/// last `0x...` number in it.
+pub fn parse_address(text: &str) -> Option<u64> {
+    let at = text.rfind("0x")?;
+    let digits: String = text[at + 2..]
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .collect();
+    u64::from_str_radix(&digits, 16).ok()
 }
 
 /// Move the cursor to the `hit`-th arrival (counting from 1) at `at`,
@@ -324,6 +699,296 @@ pub fn observe(session: &mut dyn Session, shape: &Observation) -> Result<Observa
         }
     }
     Ok(out)
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub mod real {
+    //! The Chronos recorder behind the seam.
+    //!
+    //! A thin adapter: every call goes straight to
+    //! `chronos_record::Recorder` and every result is passed on as the
+    //! engine gave it. Nothing is retried, defaulted or smoothed over
+    //! here. All calls on a session must come from the thread that
+    //! recorded it (the kernel ties traced processes to that thread).
+
+    use chronos_record::{
+        BoundaryClass, BreakpointId, ContinueOutcome, FaultPlan, RecordError, RecordOptions,
+        Recorder, RecordingEnd, VerifyOptions,
+    };
+
+    use super::*;
+
+    /// The real engine.
+    #[derive(Debug, Default, Clone, Copy)]
+    pub struct ChronosEngine;
+
+    fn convert(e: RecordError) -> EngineError {
+        match e {
+            RecordError::Refused(why) => EngineError::Refused(why),
+            RecordError::NoLiveState { step, code } => EngineError::NoLiveState { step, code },
+            RecordError::Divergence { step, detail } => EngineError::Diverged { step, detail },
+            other => EngineError::Failed(other.to_string()),
+        }
+    }
+
+    fn boundary(class: BoundaryClass) -> Boundary {
+        match class {
+            BoundaryClass::Start => Boundary::Start,
+            BoundaryClass::Checkpoint => Boundary::Checkpoint,
+            BoundaryClass::BeforeCheckpoint => Boundary::BeforeCheckpoint,
+            BoundaryClass::AfterCheckpoint => Boundary::AfterCheckpoint,
+            BoundaryClass::Interior => Boundary::Interior,
+            BoundaryClass::Final => Boundary::Final,
+        }
+    }
+
+    impl Engine for ChronosEngine {
+        fn name(&self) -> &str {
+            "chronos-record"
+        }
+
+        fn record(&self, request: &RecordRequest) -> Result<Box<dyn Session>, EngineError> {
+            let program = request.binary.to_str().ok_or_else(|| {
+                EngineError::Failed(format!("non-UTF-8 path {:?}", request.binary))
+            })?;
+            let mut options = RecordOptions::default();
+            if let Some(interval) = request.checkpoint_interval {
+                options.checkpoint_interval = interval;
+            }
+            let rec = match &request.until {
+                None => Recorder::record_with(program, &request.args, options),
+                Some(Location::Line { file, line }) => {
+                    Recorder::record_until_with(program, &request.args, file, *line, options)
+                }
+                Some(Location::Symbol(name)) => {
+                    return Err(EngineError::Unsupported(format!(
+                        "recording until a symbol ({name}); the engine stops at source lines only"
+                    )))
+                }
+            }
+            .map_err(convert)?;
+            Ok(Box::new(RealSession {
+                rec,
+                breakpoints: Vec::new(),
+            }))
+        }
+    }
+
+    struct RealSession {
+        rec: Recorder,
+        breakpoints: Vec<BreakpointId>,
+    }
+
+    impl Session for RealSession {
+        fn total_steps(&self) -> u64 {
+            self.rec.total_steps()
+        }
+
+        fn current_step(&self) -> u64 {
+            self.rec.current_step()
+        }
+
+        fn seek(&mut self, step: u64) -> Result<(), EngineError> {
+            self.rec.seek(step).map_err(convert)
+        }
+
+        fn add_breakpoint(&mut self, at: &Location) -> Result<(), EngineError> {
+            let id = match at {
+                Location::Line { file, line } => self.rec.add_breakpoint(file, *line),
+                Location::Symbol(name) => self.rec.add_breakpoint_symbol(name),
+            }
+            .map_err(convert)?;
+            if !self.breakpoints.contains(&id) {
+                self.breakpoints.push(id);
+            }
+            Ok(())
+        }
+
+        fn clear_breakpoints(&mut self) -> Result<(), EngineError> {
+            for id in std::mem::take(&mut self.breakpoints) {
+                self.rec.remove_breakpoint(id).map_err(convert)?;
+            }
+            Ok(())
+        }
+
+        fn continue_forward(&mut self) -> Result<StopOutcome, EngineError> {
+            match self.rec.forward_continue().map_err(convert)? {
+                ContinueOutcome::Breakpoint { step, .. } => Ok(StopOutcome::Hit { step }),
+                ContinueOutcome::EndOfRecording | ContinueOutcome::StartOfHistory => {
+                    Ok(StopOutcome::NoHit)
+                }
+            }
+        }
+
+        fn reverse_continue(&mut self) -> Result<StopOutcome, EngineError> {
+            match self.rec.reverse_continue().map_err(convert)? {
+                ContinueOutcome::Breakpoint { step, .. } => Ok(StopOutcome::Hit { step }),
+                ContinueOutcome::EndOfRecording | ContinueOutcome::StartOfHistory => {
+                    Ok(StopOutcome::NoHit)
+                }
+            }
+        }
+
+        fn print(&mut self, expr: &str) -> Result<String, EngineError> {
+            self.rec.print(expr).map_err(convert)
+        }
+
+        fn registers(&mut self) -> Result<Registers, EngineError> {
+            let regs = self.rec.registers().map_err(convert)?;
+            Ok(Registers {
+                x: regs.regs,
+                sp: regs.sp,
+                pc: regs.pc,
+                pstate: regs.pstate,
+            })
+        }
+
+        fn verify(&mut self, mode: VerifyMode) -> Result<VerifyReport, EngineError> {
+            let engine_mode = match mode {
+                VerifyMode::Strict => chronos_record::VerifyMode::Strict,
+                VerifyMode::Diagnostic { max_attempts } => {
+                    chronos_record::VerifyMode::Diagnostic { max_attempts }
+                }
+            };
+            let report = self
+                .rec
+                .verify(VerifyOptions {
+                    stride: 1,
+                    mode: engine_mode,
+                    include_boundaries: true,
+                })
+                .map_err(convert)?;
+            Ok(VerifyReport {
+                mode,
+                points_checked: report.points_checked,
+                by_boundary: report
+                    .by_boundary
+                    .iter()
+                    .map(|(class, n)| (boundary(*class), *n))
+                    .collect(),
+                mismatches: report
+                    .mismatches
+                    .iter()
+                    .map(|m| StepMismatch {
+                        step: m.step,
+                        boundary: boundary(m.boundary),
+                        field: m.field.clone(),
+                        expected: m.expected,
+                        actual: m.actual,
+                        attempt: m.attempt,
+                    })
+                    .collect(),
+                acquisition_errors: report.acquisition_errors,
+                retries: report.retries,
+                failed_points: report.failed_points,
+            })
+        }
+
+        fn inject_fault(&mut self, fault: &Fault) -> Result<(), EngineError> {
+            let replayed = |rec: &Recorder, step: u64| -> Result<(), EngineError> {
+                if step == 0 || rec.checkpoint_steps().contains(&step) {
+                    return Err(EngineError::Unsupported(format!(
+                        "damaging replay at step {step}: replay starts there from a checkpoint \
+                         and never executes that step to arrive at it"
+                    )));
+                }
+                Ok(())
+            };
+            match fault {
+                Fault::Misreport(m) => {
+                    return Err(EngineError::Unsupported(format!(
+                        "misreporting {} is a self-test of the comparison, not an engine fault",
+                        m.field()
+                    )))
+                }
+                Fault::CorruptReplay { step } => {
+                    replayed(&self.rec, *step)?;
+                    self.rec.inject_fault(FaultPlan::CorruptReplayAt {
+                        step: *step,
+                        reg: 0,
+                        xor: 1,
+                    });
+                }
+                Fault::CorruptRegister { step, reg, xor } => {
+                    replayed(&self.rec, *step)?;
+                    self.rec.inject_fault(FaultPlan::CorruptReplayAt {
+                        step: *step,
+                        reg: *reg,
+                        xor: *xor,
+                    });
+                }
+                Fault::CorruptVariable { step, expr } => {
+                    // Find where the variable lives by asking the engine
+                    // at that step, then damage that byte in every replay
+                    // that reaches the step.
+                    let back = self.rec.current_step();
+                    self.rec.seek(*step).map_err(convert)?;
+                    let text = self.rec.print(&format!("&{expr}")).map_err(convert)?;
+                    let addr = parse_address(&text).ok_or_else(|| {
+                        EngineError::Failed(format!("no address in `&{expr}` = {text:?}"))
+                    })?;
+                    self.rec.inject_fault(FaultPlan::CorruptMemoryAt {
+                        step: *step,
+                        addr,
+                        xor: 1,
+                    });
+                    // The process now positioned at `step` was built before
+                    // the fault existed; rebuild whatever the cursor is on.
+                    let away = if *step == 0 { 1 } else { 0 };
+                    self.rec.seek(away).map_err(convert)?;
+                    self.rec.seek(back).map_err(convert)?;
+                }
+                Fault::PerturbRead {
+                    step,
+                    reg,
+                    xor,
+                    attempts,
+                } => self.rec.inject_fault(FaultPlan::PerturbRegister {
+                    step: *step,
+                    reg: *reg,
+                    xor: *xor,
+                    attempts: *attempts,
+                }),
+                Fault::FailRead { step } => {
+                    self.rec.inject_fault(FaultPlan::FailReadAt { step: *step });
+                }
+            }
+            Ok(())
+        }
+
+        fn clear_faults(&mut self) -> Result<(), EngineError> {
+            self.rec.clear_faults();
+            Ok(())
+        }
+
+        fn stats(&self) -> SessionStats {
+            let stats = self.rec.stats();
+            let processes = self.rec.processes();
+            SessionStats {
+                total_steps: stats.total_steps,
+                checkpoint_steps: self.rec.checkpoint_steps(),
+                checkpoint_pids: processes
+                    .checkpoints
+                    .iter()
+                    .map(|(_, p)| p.as_raw())
+                    .collect(),
+                live_pid: processes.live.map(|p| p.as_raw()),
+                timer_reads: stats.timer_reads as u64,
+                syscall_steps: stats.syscall_steps as u64,
+                exit_code: match self.rec.recording_end() {
+                    RecordingEnd::Exited { code } => Some(code),
+                    RecordingEnd::StopLocation => None,
+                },
+            }
+        }
+
+        fn close(self: Box<Self>) -> Result<(), EngineError> {
+            // Dropping the recorder kills and reaps the live process and
+            // every checkpoint. Callers check for leftovers themselves.
+            drop(self);
+            Ok(())
+        }
+    }
 }
 
 pub mod fake {
@@ -555,31 +1220,52 @@ pub mod fake {
             Ok(regs)
         }
 
-        fn verify_strict(&mut self) -> Result<VerifyReport, EngineError> {
+        fn verify(&mut self, mode: VerifyMode) -> Result<VerifyReport, EngineError> {
             let total = self.total_steps();
-            Ok(match self.corrupt_at {
-                Some(step) if step <= total => VerifyReport {
-                    steps_checked: step,
-                    first_differing_step: Some(step),
-                    mismatches: vec![FieldMismatch {
-                        field: "reg:x0".to_string(),
-                        expected: "0x0".to_string(),
-                        actual: "0x1".to_string(),
-                    }],
-                },
-                _ => VerifyReport {
-                    steps_checked: total,
-                    first_differing_step: None,
-                    mismatches: Vec::new(),
-                },
-            })
+            let checkpoints = self.stats().checkpoint_steps;
+            let mut report = VerifyReport {
+                mode,
+                points_checked: total + 1,
+                by_boundary: Boundary::census(total, &checkpoints),
+                ..VerifyReport::default()
+            };
+            if let Some(step) = self.corrupt_at.filter(|s| *s <= total) {
+                report.mismatches.push(StepMismatch {
+                    step,
+                    boundary: Boundary::classify(step, total, &checkpoints),
+                    field: "x0".to_string(),
+                    expected: 0,
+                    actual: 1,
+                    attempt: 1,
+                });
+                report.failed_points.push(step);
+            }
+            Ok(report)
         }
 
         fn inject_fault(&mut self, fault: &Fault) -> Result<(), EngineError> {
             match fault {
                 Fault::Misreport(m) => self.misreports.push(m.clone()),
-                Fault::CorruptReplay { step } => self.corrupt_at = Some(*step),
+                Fault::CorruptReplay { step } | Fault::CorruptRegister { step, .. } => {
+                    self.corrupt_at = Some(*step);
+                }
+                // The script has one value per variable name, so a wrong
+                // stored value is modelled as a wrong printed one.
+                Fault::CorruptVariable { expr, .. } => {
+                    self.misreports.push(Mutation::Var(expr.clone()));
+                }
+                Fault::PerturbRead { .. } | Fault::FailRead { .. } => {
+                    return Err(EngineError::Unsupported(
+                        "the scripted engine has no state reads to disturb".into(),
+                    ))
+                }
             }
+            Ok(())
+        }
+
+        fn clear_faults(&mut self) -> Result<(), EngineError> {
+            self.misreports.clear();
+            self.corrupt_at = None;
             Ok(())
         }
 
@@ -590,6 +1276,7 @@ pub mod fake {
                 checkpoint_pids: Vec::new(),
                 live_pid: None,
                 timer_reads: 0,
+                syscall_steps: 0,
                 exit_code: self.timeline.exit_code,
             }
         }
@@ -632,6 +1319,7 @@ mod tests {
             .unwrap();
         assert_eq!(err, EngineError::NotWired);
         assert!(err.to_string().contains("not wired"));
+        assert!(err.to_string().contains("not run on this architecture"));
     }
 
     #[test]
@@ -715,8 +1403,111 @@ mod tests {
         s.inject_fault(&Fault::CorruptReplay { step: 77 }).unwrap();
         let report = s.verify_strict().unwrap();
         assert!(!report.is_clean());
-        assert_eq!(report.first_differing_step, Some(77));
+        assert!(!report.strict_pass());
+        assert_eq!(report.first_differing_step(), Some(77));
         assert!(!report.mismatches.is_empty());
+    }
+
+    #[test]
+    fn a_retried_match_is_never_a_strict_pass() {
+        let troubled = StepMismatch {
+            step: 5,
+            boundary: Boundary::Interior,
+            field: "x1".into(),
+            expected: 1,
+            actual: 2,
+            attempt: 1,
+        };
+        // Diagnostic: the point matched on its second attempt.
+        let diagnostic = VerifyReport {
+            mode: VerifyMode::Diagnostic { max_attempts: 3 },
+            points_checked: 10,
+            mismatches: vec![troubled.clone()],
+            retries: 1,
+            ..VerifyReport::default()
+        };
+        assert!(!diagnostic.is_clean());
+        assert!(!diagnostic.strict_pass());
+        assert_eq!(diagnostic.matched_after_retry(), [5]);
+        let line = diagnostic.summary_line();
+        assert!(line.contains("matched after 1 retries"), "{line}");
+        assert!(line.contains("NOT a strict pass"), "{line}");
+        // Even a diagnostic pass with nothing wrong is not a strict pass.
+        let quiet = VerifyReport {
+            mode: VerifyMode::Diagnostic { max_attempts: 3 },
+            ..VerifyReport::default()
+        };
+        assert!(quiet.is_clean() && !quiet.strict_pass());
+        // An unavailable state is its own category.
+        let unavailable = VerifyReport {
+            acquisition_errors: vec![(7, "read failed".into())],
+            failed_points: vec![7],
+            ..VerifyReport::default()
+        };
+        assert!(!unavailable.strict_pass());
+        assert_eq!(unavailable.mismatched_points(), 0);
+        assert_eq!(unavailable.first_differing_step(), Some(7));
+        assert_eq!(unavailable.first_field_mismatches()[0].field, "acquisition");
+        assert!(unavailable.summary_line().contains("STRICT FAIL"));
+    }
+
+    #[test]
+    fn boundary_classes_follow_the_precedence_rule() {
+        let cps = [0, 64, 128];
+        let class = |s| Boundary::classify(s, 130, &cps);
+        assert_eq!(class(0), Boundary::Start);
+        assert_eq!(class(1), Boundary::AfterCheckpoint);
+        assert_eq!(class(2), Boundary::Interior);
+        assert_eq!(class(63), Boundary::BeforeCheckpoint);
+        assert_eq!(class(64), Boundary::Checkpoint);
+        assert_eq!(class(65), Boundary::AfterCheckpoint);
+        assert_eq!(class(127), Boundary::BeforeCheckpoint);
+        assert_eq!(class(129), Boundary::AfterCheckpoint);
+        assert_eq!(class(130), Boundary::Final);
+        let census = Boundary::census(130, &cps);
+        assert_eq!(census.values().sum::<u64>(), 131);
+        assert_eq!(census[&Boundary::Checkpoint], 2);
+        assert_eq!(census[&Boundary::BeforeCheckpoint], 2);
+        assert_eq!(census[&Boundary::AfterCheckpoint], 3);
+        // With interval 1 every inner step is a checkpoint.
+        let all: Vec<u64> = (0..=5).collect();
+        assert_eq!(Boundary::census(5, &all)[&Boundary::Checkpoint], 4);
+    }
+
+    #[test]
+    fn addresses_are_read_from_pointer_text() {
+        assert_eq!(parse_address("0xaaaaaaab1010"), Some(0xaaaa_aaab_1010));
+        assert_eq!(
+            parse_address("(unsigned long *) 0xfffffffff0c8"),
+            Some(0xffff_ffff_f0c8)
+        );
+        assert_eq!(parse_address("42"), None);
+    }
+
+    #[test]
+    fn divergence_text_is_taken_apart() {
+        assert_eq!(
+            parse_divergence("x9 is 0x4, the recording has 0x5"),
+            Some(("x9".to_string(), 5, 4))
+        );
+        assert_eq!(
+            parse_divergence("nzcv is 0x80000000, the recording has 0x60000000"),
+            Some(("nzcv".to_string(), 0x6000_0000, 0x8000_0000))
+        );
+        assert_eq!(parse_divergence("the replay process exited"), None);
+    }
+
+    #[test]
+    fn replayed_step_skips_start_and_checkpoints() {
+        let stats = SessionStats {
+            total_steps: 200,
+            checkpoint_steps: vec![0, 64, 128, 192],
+            ..SessionStats::default()
+        };
+        assert_eq!(replayed_step_near(&stats, 0), Some(1));
+        assert_eq!(replayed_step_near(&stats, 64), Some(65));
+        assert_eq!(replayed_step_near(&stats, 100), Some(100));
+        assert_eq!(replayed_step_near(&stats, 201), None);
     }
 
     #[test]

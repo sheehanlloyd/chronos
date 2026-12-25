@@ -379,6 +379,18 @@ impl Faults {
             .collect()
     }
 
+    /// The `(address, xor)` byte corruptions to apply to a replay process that
+    /// has just reached point `s`.
+    fn memory_corruptions_at(&self, s: u64) -> Vec<(u64, u8)> {
+        self.plans
+            .iter()
+            .filter_map(|(p, _)| match p {
+                FaultPlan::CorruptMemoryAt { step, addr, xor } if *step == s => Some((*addr, *xor)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn fail_read_at(&self, s: u64) -> bool {
         self.any(|p| matches!(p, FaultPlan::FailReadAt { step } if *step == s))
     }
@@ -414,6 +426,16 @@ fn acquire<E: Into<RecordError>>(
     let mut obs = Observation::from_regs(step, &regs);
     faults.perturb(&mut obs);
     Ok(obs)
+}
+
+/// Apply the test-only memory corruptions planned for point `step` to a replay
+/// process that has just reached it.
+fn corrupt_memory(tracee: &Tracee, step: u64, faults: &Faults) -> Result<()> {
+    for (addr, xor) in faults.memory_corruptions_at(step) {
+        let byte = tracee.read_mem(VirtAddr(addr), 1)?;
+        tracee.write_data(VirtAddr(addr), &[byte[0] ^ xor])?;
+    }
+    Ok(())
 }
 
 /// Kill and reap the process a clone/fork/vfork event just announced, so the
@@ -483,6 +505,7 @@ fn replay_step(tracee: &mut Tracee, g: u64, tape: &Tape, faults: &Faults) -> Res
                 }
                 tracee.set_regs(&regs)?;
             }
+            corrupt_memory(tracee, g, faults)?;
             Ok(None)
         }
         StepKind::Exited(code) if recorded_exit == Some(code) => Ok(Some(code)),
@@ -1019,6 +1042,7 @@ impl Recorder {
             step: base,
             exit: None,
         };
+        corrupt_memory(&cand.tracee, base, faults)?;
         while cand.step < target {
             if opts.cancel.take() {
                 return Err(RecordError::Cancelled);

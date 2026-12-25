@@ -328,6 +328,7 @@ dependencies = [
 name = "chronos-tests"
 version = "0.1.0"
 dependencies = [
+ "chronos-record",
  "libc",
  "serde",
  "serde_json",

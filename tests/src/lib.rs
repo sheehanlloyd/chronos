@@ -15,7 +15,8 @@
 //!   [`dwarf_fixture`] locate on-disk artifacts with actionable errors
 //!   when they are missing.
 //! - [`engine`] is the seam to the recording engine: the two traits the
-//!   evidence tooling drives, a refusing placeholder and a scripted fake.
+//!   evidence tooling drives, the adapter over the real recorder (AArch64
+//!   Linux only), a refusing placeholder for other hosts and a scripted fake.
 //! - [`fixture_check`] records an observation fixture through that seam
 //!   and compares every named point with its table.
 //! - [`obs`] holds observation tables: the expected state of a fixture at
@@ -387,7 +388,7 @@ macro_rules! aarch64_linux_only {
     () => {
         if !$crate::is_aarch64_linux() {
             eprintln!(
-                "SKIP {}: requires aarch64-linux, this host is {}-{}",
+                "SKIP {}: NOT RUN on this architecture; requires aarch64-linux, this host is {}-{}",
                 module_path!(),
                 std::env::consts::ARCH,
                 std::env::consts::OS,
@@ -473,4 +474,63 @@ fn require_file(path: PathBuf, what: &str, hint: &str) -> Result<PathBuf, Harnes
             hint: hint.to_string(),
         })
     }
+}
+
+/// Write a machine-readable result file for the evidence directory.
+///
+/// Does nothing unless `CHRONOS_EVIDENCE_DIR` is set; then `value` is
+/// written as pretty JSON to `<dir>/<relative>`. Tests call this with
+/// what they actually observed, so the committed files under `evidence/`
+/// are the output of a run and not hand-written.
+pub fn write_evidence<T: serde::Serialize>(
+    relative: &str,
+    value: &T,
+) -> Result<Option<PathBuf>, HarnessError> {
+    let Some(dir) = std::env::var_os("CHRONOS_EVIDENCE_DIR") else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(dir).join(relative);
+    let failed = |e: String| {
+        HarnessError::Internal(format!("writing evidence file {}: {e}", path.display()))
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| failed(e.to_string()))?;
+    }
+    let mut text = serde_json::to_string_pretty(value).map_err(|e| failed(e.to_string()))?;
+    text.push('\n');
+    std::fs::write(&path, text).map_err(|e| failed(e.to_string()))?;
+    Ok(Some(path))
+}
+
+/// Facts about where a result was produced, for evidence files: the
+/// kernel, the platform, and whether it is a QEMU software-emulated
+/// machine (QEMU's CPU model reports implementer 0x00, and the platform
+/// names itself QEMU).
+pub fn environment_note() -> serde_json::Value {
+    let read = |p: &str| {
+        std::fs::read_to_string(p)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let cpuinfo = read("/proc/cpuinfo");
+    let implementer = cpuinfo
+        .lines()
+        .find(|l| l.starts_with("CPU implementer"))
+        .and_then(|l| l.split(':').nth(1))
+        .map(|v| v.trim().to_string());
+    let vendor = read("/sys/class/dmi/id/sys_vendor");
+    let product = read("/sys/class/dmi/id/product_name");
+    let qemu_cpu = implementer.as_deref() == Some("0x00");
+    let qemu_platform = vendor.contains("QEMU") || product.contains("QEMU");
+    serde_json::json!({
+        "arch": std::env::consts::ARCH,
+        "os": std::env::consts::OS,
+        "kernel": read("/proc/sys/kernel/osrelease"),
+        "platform_vendor": vendor,
+        "platform_product": product,
+        "cpu_implementer": implementer,
+        "software_emulated_cpu": qemu_cpu,
+        "qemu_guest": qemu_platform,
+        "real_arm64_hardware": if qemu_cpu || qemu_platform { "no" } else { "not determined" },
+    })
 }
