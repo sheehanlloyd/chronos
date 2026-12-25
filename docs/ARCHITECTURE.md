@@ -1,15 +1,15 @@
 # Architecture
 
 Chronos is a Cargo workspace. Seven crates under `crates/` make up the
-debugger; three more members hold test support and evidence tooling (`tests/`
-is `chronos-tests`, `fuzz/` is `chronos-fuzz`, `bench/` is `chronos-bench`;
-see [EVIDENCE.md](EVIDENCE.md)). The split of the debugger crates lets the
-DWARF layer be unit-tested without a live process and keeps the `unsafe` and
-the architecture-specific code each in one place.
+debugger; three more members hold test support (`tests/` is `chronos-tests`),
+the program generator (`fuzz/` is `chronos-fuzz`) and the benchmark (`bench/`
+is `chronos-bench`). The split of the debugger crates lets the DWARF layer be
+unit-tested without a live process and keeps the `unsafe` and the
+architecture-specific code each in one place.
 
-This page describes structure. What the engine promises is in
-[ENGINE_CONTRACT.md](ENGINE_CONTRACT.md); the wire contract of the web UI is
-in [UI_API.md](UI_API.md).
+Engine semantics are in [ENGINE_CONTRACT.md](ENGINE_CONTRACT.md), record and
+replay in [REPLAY.md](REPLAY.md), and the web UI's API in
+[UI_API.md](UI_API.md).
 
 ## Crate dependency graph
 
@@ -70,21 +70,19 @@ from `/proc/<pid>/auxv` (`AT_ENTRY − e_entry`), and hands `chronos-core` an
   `main`, counting steps (the execution-point clock), cloning a checkpoint
   every 64 steps, keeping the registers of every step and the values of
   generic-timer `MRS` reads. Every later move clones the nearest checkpoint at
-  or before the target point, single-steps the clone forward (re-executing
-  system calls and re-injecting the recorded timer values), compares its
-  registers with the ones recorded for that step, and only then makes it the
-  session's process. Breakpoints in a recording are addresses compared with
-  the recorded PCs; nothing is patched. See [REPLAY.md](REPLAY.md).
+  or before the target point, single-steps the clone forward, compares its
+  registers with the ones recorded for that step, and then makes it the
+  session's process. See [REPLAY.md](REPLAY.md).
 
 ## Why chronos-arch is a separate crate
 
 Almost every debugger reference targets x86-64; this project
 rests on a handful of AArch64 facts (BRK `0xD4200000`, SVC `0xD4000001`, the
 MRS timer encodings, the 272-byte `NT_PRSTATUS` layout, 4-byte aligned
-instruction words). Isolating them in one leaf crate makes the AArch64
-reasoning reviewable in a single place and unit-testable with **no process at
-all** — the MRS encoder/decoder is tested across all 32 destination registers,
-and the 8-byte-word patching is tested at both halves, as pure functions.
+instruction words). Keeping them in one leaf crate puts the AArch64 reasoning
+in a single place and makes it unit-testable with no process at all: the MRS
+encoder/decoder is tested across all 32 destination registers, and the
+8-byte-word patching is tested at both halves, as pure functions.
 
 ## Where `unsafe` lives
 
@@ -101,7 +99,7 @@ benchmark harness and two integration tests make a few direct `libc` calls
 
 Unit-bearing values are types, not bare integers: `ModuleAddr` (link-relative,
 as in ELF/DWARF) vs `VirtAddr` (live process) — mixing them is a classic
-PIE bug that the type system now rejects; `Pid`; `InstructionWord` (a
+PIE bug that the type system rejects; `Pid`; `InstructionWord` (a
 4-byte AArch64 instruction); `BreakpointId`; `ExecutionPoint` (totally
 ordered). Conversion between the two address spaces happens in exactly one
 place, `chronos_dwarf::translate::AddressTranslator` — nothing else in the
