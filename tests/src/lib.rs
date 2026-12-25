@@ -14,8 +14,13 @@
 //! - [`workspace_root`], [`chronos_binary`], [`example_fixture`] and
 //!   [`dwarf_fixture`] locate on-disk artifacts with actionable errors
 //!   when they are missing.
+//! - [`obs`] holds observation tables: the expected state of a fixture at
+//!   named points, a comparison that names every differing field, and
+//!   deliberate mismatches to prove the comparison can fail.
 
 #![warn(missing_docs)]
+
+pub mod obs;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
