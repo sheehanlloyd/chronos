@@ -2,8 +2,8 @@
 
 How Chronos records a run, how it gets back to an earlier point, and what it
 compares when it does. The exact rules are in
-[ENGINE_CONTRACT.md](ENGINE_CONTRACT.md); the test runs are in
-[EVIDENCE.md](EVIDENCE.md).
+[ENGINE.md](ENGINE.md); the test runs are in
+[TESTING.md](TESTING.md).
 
 ## Execution points
 
@@ -42,7 +42,7 @@ The clone stays stopped: that is a checkpoint. Its private memory and
 registers are a snapshot. Open file descriptions and shared mappings are
 shared with the process it was cloned from, as with any `clone`. Every
 checkpoint, replay candidate and live target is owned by a handle that kills
-and reaps it; `a3_lifecycle.rs` checks that failed, cancelled and repeated
+and reaps it; `lifecycle.rs` checks that failed, cancelled and repeated
 seeks leave no process behind.
 
 ## Getting to a point
@@ -72,7 +72,7 @@ Reads of the generic timer by an `mrs` instruction (`CNTVCT_EL0`,
 each instruction before stepping it. When it is such a read, the value that
 landed in the destination register is kept with the step number, and replay
 writes the same value into that register after the same step.
-`m6_reverse.rs::counter_read_replays_identical_timer_value` checks this on
+`reverse.rs::counter_read_replays_identical_timer_value` checks this on
 `examples/counter_read.c`.
 
 ## What is compared
@@ -97,7 +97,7 @@ values are checked by the tests that name a program and its expected values:
 checksums.
 
 The comparison is itself tested by damaging things on purpose:
-`a1_seek_truth.rs` flips a register in the replayed process, makes a replay
+`seek.rs` flips a register in the replayed process, makes a replay
 step stop on a signal, kills the replay process and fails the state read, and
 expects each to fail the seek and leave the position unchanged.
 
@@ -111,10 +111,10 @@ Clock functions served by the vDSO (`clock_gettime`, `gettimeofday`, `time`,
 ...) are on the first, because the vDSO computes the time from the kernel's
 timekeeping page with ordinary loads. Input functions (`read`, `fgets`,
 `fread`, `recv`, `getrandom`, ...) are on the second. Examples:
-`clock_reader`, `file_io`; test: `m6_refusal.rs`.
+`clock_reader`, `file_io`; test: `refusal.rs`.
 
 While recording, each stop is classified. Signal delivery (including a crash
 such as SIGSEGV), thread or process creation, `exec` and the target's own
 `brk` instructions stop the recording with `Unsupported`. Examples:
-`signal_self`, `fork_child`; test: `a2_unsupported.rs`. The same events
+`signal_self`, `fork_child`; test: `unsupported_events.rs`. The same events
 during a replay fail the move and leave the session where it was.

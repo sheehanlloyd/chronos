@@ -7,13 +7,13 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::example;
 use chronos_record::{
     FaultPlan, Position, RecordError, Recorder, RecordingEnd, StepOutcome, UnsupportedEvent,
     VerifyOptions,
 };
+use common::example;
 
 fn loop_counter() -> Recorder {
     Recorder::record_until(&example("loop_counter"), &[], "loop_counter.c", 10).expect("record")

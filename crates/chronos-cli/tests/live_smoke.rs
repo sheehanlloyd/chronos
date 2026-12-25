@@ -21,22 +21,22 @@
 //!
 //! ```text
 //! make -C examples
-//! cargo test -p chronos-cli --test c4_live_smoke
+//! cargo test -p chronos-cli --test live_smoke
 //! ```
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod c_common;
+mod common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use c_common::{descendants_of, example, repo, wait_gone, Api, Proc};
 use chronos_cli::session::{self, At, Op, Session, Stop};
 use chronos_record::RecordOptions;
 use chronos_server::BreakTarget;
+use common::{descendants_of, example, repo, wait_gone, Api, Proc};
 use serde_json::Value;
 
 /// The launcher under test, as cargo built it.

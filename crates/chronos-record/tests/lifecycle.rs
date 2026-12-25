@@ -7,12 +7,12 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::{assert_no_descendants, descendants, example, serial, zombies};
 use chronos_record::{
     FaultPlan, ObservationMode, RecordError, RecordOptions, Recorder, VerifyOptions,
 };
+use common::{assert_no_descendants, descendants, example, serial, zombies};
 use std::time::Duration;
 
 fn loop_counter_with(opts: RecordOptions) -> chronos_record::Result<Recorder> {

@@ -24,16 +24,20 @@
 //!    direct children of the debugger, so nothing outlives the session as a
 //!    zombie.
 //!
-//! `docs/ENGINE_CONTRACT.md` states the full contract.
+//! `docs/ENGINE.md` states the full contract.
 
 use crate::error::{RecordError, Result, UnsupportedEvent};
 use crate::observe::{
     BoundaryClass, FidelityReport, Mismatch, Observation, VerifyMode, VerifyOptions,
 };
 use crate::options::{CancelToken, FaultPlan, ObservationMode, RecordOptions, RecordStats};
-use chronos_arch::encoding::decode_mrs_timer;
+use chronos_arch::encoding::{decode_mrs_timer, is_svc};
 use chronos_arch::{ModuleAddr, Pid, UserRegs, VirtAddr};
-use chronos_core::{step_tracee, BreakpointId, Inferior, StopReason};
+use chronos_core::step::SI_USER;
+use chronos_core::{
+    is_svc_step_stop, step_tracee, take_pending_step_trap, BreakpointId, Inferior, PendingTrap,
+    Stepped, StopReason,
+};
 use chronos_dwarf::{CfaRule, LineRow, LineTable};
 use chronos_ptrace::{PtraceEvent, Tracee};
 use std::cell::Cell;
@@ -110,17 +114,6 @@ fn refuse_if_unrecordable(elf: &chronos_dwarf::ElfImage) -> Result<()> {
     Ok(())
 }
 
-/// `si_code` of the trap the kernel raises when a single-stepped system call
-/// returns. AArch64 reports the step over an `svc` through the generic
-/// syscall-exit path, which sends `SIGTRAP` with `SI_USER` rather than the
-/// `TRAP_TRACE` used for ordinary instructions.
-const SI_USER: i32 = 0;
-
-/// Whether `word` is an `svc` instruction (any immediate).
-const fn is_svc(word: u32) -> bool {
-    (word & 0xFFE0_001F) == 0xD400_0001
-}
-
 /// The verdict on the stop that followed one single-step.
 enum StepKind {
     /// Exactly one instruction completed.
@@ -142,9 +135,7 @@ enum StepKind {
 fn judge_step(stop: StopReason, stepped_svc: bool) -> StepKind {
     match stop {
         StopReason::SingleStep => StepKind::Completed,
-        StopReason::UnknownTrap { si_code } if stepped_svc && si_code == SI_USER => {
-            StepKind::Completed
-        }
+        stop if stepped_svc && is_svc_step_stop(stop) => StepKind::Completed,
         StopReason::Exited { code } => StepKind::Exited(code),
         StopReason::Terminated { signal } => StepKind::Rejected(
             UnsupportedEvent::Killed(signal),
@@ -190,61 +181,27 @@ fn judge_step(stop: StopReason, stepped_svc: bool) -> StepKind {
     }
 }
 
-/// The software-step bit of `PSTATE` as ptrace shows it. While a process is
-/// being single-stepped, set means "the next instruction runs and then traps"
-/// and clear means "a step trap is pending and is taken before anything runs".
-const PSTATE_SS: u64 = 1 << 21;
-
-/// A process the engine single-steps: the recorded target or a replay
-/// candidate.
-trait Stepped {
-    fn step_once(&mut self) -> Result<StopReason>;
-    fn current_regs(&self) -> Result<UserRegs>;
-}
-
-impl Stepped for Inferior {
-    fn step_once(&mut self) -> Result<StopReason> {
-        Ok(self.raw_step()?)
-    }
-    fn current_regs(&self) -> Result<UserRegs> {
-        Ok(self.registers()?)
-    }
-}
-
-impl Stepped for Tracee {
-    fn step_once(&mut self) -> Result<StopReason> {
-        Ok(step_tracee(self)?)
-    }
-    fn current_regs(&self) -> Result<UserRegs> {
-        Ok(self.get_regs()?)
-    }
-}
-
 /// Finish a step over an `svc` that [`judge_step`] accepted, so that the
 /// process is left exactly as after any other completed instruction.
 ///
-/// The kernel reports the step over a system call from its system-call exit
-/// path, and the hardware step state is left with the step trap still pending
-/// (`PSTATE.SS` clear). Asked to step again, the process takes that trap at once
-/// (`TRAP_TRACE`) without running an instruction. Counting that stop gave every
-/// system call two steps, the second identical to the first; and because
-/// writing the registers re-arms the step, a checkpoint taken at the first made
-/// the second disappear. So the pending trap is taken here, inside the step
-/// that the `svc` is, and checked: it has to be a step trap and the program
-/// counter must not have moved.
-fn finish_svc_step(target: &mut impl Stepped) -> Result<StepKind> {
-    let before = target.current_regs()?;
-    if before.pstate & PSTATE_SS != 0 {
-        // Nothing pending: the next step runs the next instruction.
-        return Ok(StepKind::Completed);
-    }
-    let stop = target.step_once()?;
-    Ok(match judge_step(stop, false) {
-        StepKind::Completed if target.current_regs()?.pc != before.pc => StepKind::Rejected(
+/// The kernel leaves the step trap pending after a stepped system call (see
+/// [`chronos_core::step`]). Counting that stop would give every system call
+/// two steps, the second identical to the first; and because writing the
+/// registers re-arms the step, a checkpoint taken at the first would make the
+/// second disappear. So the pending trap is taken here, inside the step that
+/// the `svc` is, and checked: it has to be a step trap and the program counter
+/// must not have moved.
+fn finish_svc_step<T: Stepped>(target: &mut T) -> Result<StepKind>
+where
+    RecordError: From<T::Error>,
+{
+    Ok(match take_pending_step_trap(target)? {
+        PendingTrap::NotPending | PendingTrap::Taken => StepKind::Completed,
+        PendingTrap::Ran => StepKind::Rejected(
             UnsupportedEvent::UnknownTrap(SI_USER),
             "An instruction ran where the step trap left pending by a system call was expected.",
         ),
-        other => other,
+        PendingTrap::Other(stop) => judge_step(stop, false),
     })
 }
 
@@ -1729,15 +1686,7 @@ fn line_start_addresses(lt: &LineTable, path: &str, line: u64) -> Option<(u64, V
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn svc_decoding() {
-        assert!(is_svc(0xD400_0001)); // svc #0
-        assert!(is_svc(0xD400_0021)); // svc #1
-        assert!(!is_svc(0xD420_0000)); // brk #0
-        assert!(!is_svc(0xD400_0002)); // hvc #0
-        assert!(!is_svc(0xD503_201F)); // nop
-    }
+    use chronos_core::step::PSTATE_SS;
 
     #[test]
     fn only_completed_instructions_count_as_steps() {
@@ -1802,6 +1751,7 @@ mod tests {
     }
 
     impl Stepped for FakeProcess {
+        type Error = RecordError;
         fn step_once(&mut self) -> Result<StopReason> {
             self.steps += 1;
             if let Some(stop) = self.next_stop.take() {
@@ -1866,6 +1816,7 @@ mod tests {
     struct LyingRegs(FakeProcess);
 
     impl Stepped for LyingRegs {
+        type Error = RecordError;
         fn step_once(&mut self) -> Result<StopReason> {
             self.0.step_once()
         }

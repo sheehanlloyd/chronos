@@ -24,6 +24,10 @@ Changes since commit `e91fbd7`.
 - `verify` checks every recorded point with one attempt each, checkpoint
   steps included.
 - `print` reads file-scope variables.
+- Fixed: a system call is one recorded step. The point after an `svc` used
+  to be recorded twice, so step numbers depended on where checkpoints fell.
+- Fixed: a live `stepi` over a system call reports a completed step, and the
+  next `stepi` runs the next instruction.
 
 ### Tests
 
@@ -50,7 +54,7 @@ Changes since commit `e91fbd7`.
 ### Docs and build
 
 - README built around a recorded reverse session.
-- New: `docs/ENGINE_CONTRACT.md`, `docs/EVIDENCE.md`, `docs/REPRODUCE.md`.
+- New: `docs/ENGINE.md`, `docs/TESTING.md`, `docs/REPRODUCE.md`.
   `docs/UI_API.md` covers access rules, source ids and error codes.
 - Rust pinned to 1.97.0; every cargo command uses `--locked`.
 - `make verify` is a list of named lanes with one log each; CI runs the same

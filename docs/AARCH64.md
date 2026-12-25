@@ -7,7 +7,7 @@ encoding back with `objdump`. Where the machine disagreed with an assumption, th
 machine wins and the discrepancy is recorded. The spikes were one-off experiments
 and are not part of the test suite; the facts the code depends on (register layout
 size, instruction encodings, breakpoint PC, step-over) are also covered by unit and
-integration tests, whose runs are listed in `docs/EVIDENCE.md`. Other kernels have
+integration tests, whose runs are listed in `docs/TESTING.md`. Other kernels have
 not been tried.
 
 ## Register model and `NT_PRSTATUS`

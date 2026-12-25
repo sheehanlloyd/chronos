@@ -157,5 +157,5 @@
       "step": 4095
     }
   ],
-  "test": "b2_obs_state_engine::real_damage_to_each_observed_field_is_caught"
+  "test": "obs_state_engine::real_damage_to_each_observed_field_is_caught"
 }

@@ -9,10 +9,10 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::example;
 use chronos_record::{BreakpointId, ContinueOutcome, RecordError, Recorder, StepOutcome};
+use common::example;
 
 /// `(file name, line, function)` at the current position.
 fn here(rec: &Recorder) -> (String, u64, String) {

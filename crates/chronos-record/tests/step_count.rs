@@ -20,10 +20,10 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::example;
 use chronos_record::{RecordOptions, Recorder};
+use common::example;
 
 /// The line of `/* POINT: end */` in examples/obs_state.c.
 fn obs_state_end_line() -> u64 {

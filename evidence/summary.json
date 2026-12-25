@@ -27,14 +27,14 @@
       "acquisition_errors": 0,
       "retries": 0
     },
-    "gates": {
-      "gate_a_corrupted_replay_fails_strict": {
+    "fault_tests": {
+      "corrupted_replay_fails_strict": {
         "deliberate_fault": "low bit of x27 flipped in the replay process after replay step 503",
         "strict_runs": 1,
         "strict_runs_that_failed_as_required": 1,
         "diagnostic_runs": []
       },
-      "gate_a_persistently_wrong_observation_fails_strict": {
+      "persistently_wrong_observation_fails_strict": {
         "deliberate_fault": "x5 misread at step 503 on every state read",
         "strict_runs": 1,
         "strict_runs_that_failed_as_required": 1,
@@ -42,13 +42,13 @@
           "DIAGNOSTIC (up to 3 attempts; not a strict-lane result): 0 point(s) matched after 2 retries, 1 point(s) never matched"
         ]
       },
-      "gate_b_unavailable_state_fails_strict_as_an_acquisition_error": {
+      "unavailable_state_fails_strict_as_an_acquisition_error": {
         "deliberate_fault": "every state read at step 503 fails",
         "strict_runs": 1,
         "strict_runs_that_failed_as_required": 1,
         "diagnostic_runs": []
       },
-      "gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it": {
+      "intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it": {
         "deliberate_fault": "x5 misread at step 503 on the first state read only",
         "strict_runs": 3,
         "strict_runs_that_failed_as_required": 3,
@@ -59,7 +59,7 @@
     }
   },
   "observation_lane": {
-    "test": "tests/tests/b2_obs_state_engine.rs",
+    "test": "tests/tests/obs_state_engine.rs",
     "recording_steps": 4157,
     "arrivals_observed": 62,
     "field_comparisons": 836,

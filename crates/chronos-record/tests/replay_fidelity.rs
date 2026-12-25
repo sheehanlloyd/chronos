@@ -1,4 +1,4 @@
-//! The strict replay lane. This file is the one required gate for replay
+//! The strict replay lane. This file is the required check of replay
 //! fidelity.
 //!
 //! Every fixture below is recorded and then verified at **every** execution
@@ -8,7 +8,7 @@
 //! The number of points in each boundary class is computed here from the
 //! checkpoint steps and the engine's report must equal it.
 //!
-//! The four `gate_*` tests prove the lane can fail: a persistently wrong
+//! The four `*_fails_strict*` tests prove the lane can fail: a persistently wrong
 //! observation, a replay process whose register was really changed, an
 //! unavailable state and an intermittent mismatch each fail it, and the
 //! unavailable state is reported as an acquisition error rather than as a
@@ -16,21 +16,21 @@
 //!
 //! Repeated attempts exist only in `diagnostic_retry_report`, which is
 //! ignored by default, never asserts a pass, and prints how many retries were
-//! needed, and in the diagnostic half of `gate_c`, which asserts that a pass
+//! needed, and in the diagnostic half of the intermittent-mismatch test, which asserts that a pass
 //! reached by retrying is not a strict pass. The repeated strict measurement
-//! lives in `a5_strict_replay.rs` (`soak`).
+//! lives in `replay_soak.rs` (`soak`).
 //!
 //! With `CHRONOS_EVIDENCE_DIR` set, each fixture's counts are written to
-//! `<dir>/strict/<fixture>.json` and each gate's to `<dir>/strict/gate_*.json`.
+//! `<dir>/strict/<fixture>.json` and each fault test's to `<dir>/strict/<test name>.json`.
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::example;
 use chronos_record::{
     BoundaryClass, FaultPlan, FidelityReport, Recorder, RecordingEnd, VerifyMode, VerifyOptions,
 };
+use common::example;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -201,9 +201,9 @@ fn environment_json() -> String {
     )
 }
 
-/// Record what a gate test saw: the deliberate fault and how the lane
+/// Record what a fault test saw: the deliberate fault and how the lane
 /// reported it.
-fn write_gate_evidence(name: &str, fault: &str, reports: &[&FidelityReport]) {
+fn write_fault_evidence(name: &str, fault: &str, reports: &[&FidelityReport]) {
     let Some(dir) = std::env::var_os("CHRONOS_EVIDENCE_DIR") else {
         return;
     };
@@ -306,7 +306,7 @@ fn write_evidence(name: &str, rec: &Recorder, report: &FidelityReport) {
 
 /// Record `name`, verify it strictly at every point and require a clean
 /// result with the expected number of points in every boundary class.
-fn gate(name: &str) {
+fn strict_pass(name: &str) {
     let mut rec = record(name);
     let total = rec.total_steps();
     let checkpoints = rec.checkpoint_steps();
@@ -380,12 +380,12 @@ fn gate(name: &str) {
 
 #[test]
 fn strict_every_point_loop_counter() {
-    gate("loop_counter");
+    strict_pass("loop_counter");
 }
 
 #[test]
 fn strict_every_point_recursion() {
-    gate("recursion");
+    strict_pass("recursion");
 }
 
 #[test]
@@ -394,32 +394,32 @@ fn strict_every_point_counter_read() {
     let rec = record("counter_read");
     assert!(rec.timer_read_count() >= 1, "no timer read was recorded");
     drop(rec);
-    gate("counter_read");
+    strict_pass("counter_read");
 }
 
 #[test]
 fn strict_every_point_use_after_free() {
-    gate("use_after_free");
+    strict_pass("use_after_free");
 }
 
 #[test]
 fn strict_every_point_obs_state() {
-    gate("obs_state");
+    strict_pass("obs_state");
 }
 
 #[test]
 fn strict_every_point_global_state() {
-    gate("global_state");
+    strict_pass("global_state");
 }
 
 #[test]
 fn strict_every_point_cross_file() {
-    gate("cross_file");
+    strict_pass("cross_file");
 }
 
 #[test]
 fn strict_every_point_same_name() {
-    gate("same_name");
+    strict_pass("same_name");
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn strict_every_point_exit_code() {
     let rec = record("exit_code");
     assert_eq!(rec.recording_end(), RecordingEnd::Exited { code: 7 });
     drop(rec);
-    gate("exit_code");
+    strict_pass("exit_code");
 }
 
 // ---- the lane can fail ------------------------------------------------------
@@ -452,7 +452,7 @@ fn replayed_step(rec: &Recorder) -> (u64, u64) {
 
 /// (a) A state that is wrong on every read fails strict, as a mismatch.
 #[test]
-fn gate_a_persistently_wrong_observation_fails_strict() {
+fn persistently_wrong_observation_fails_strict() {
     let mut rec = record("loop_counter");
     let total = rec.total_steps();
     let (step, _) = replayed_step(&rec);
@@ -465,7 +465,7 @@ fn gate_a_persistently_wrong_observation_fails_strict() {
     let report = rec.verify(STRICT).expect("verify");
     let strict_report = report.clone();
     println!(
-        "gate a (x5 misread at step {step} on every read): {}",
+        "wrong observation (x5 misread at step {step} on every read): {}",
         describe(&report)
     );
     assert!(!passes_strict_lane(&report));
@@ -487,13 +487,13 @@ fn gate_a_persistently_wrong_observation_fails_strict() {
             ..STRICT
         })
         .expect("verify");
-    println!("gate a, diagnostic: {}", describe(&report));
+    println!("wrong observation, diagnostic: {}", describe(&report));
     assert_eq!(report.failed_points, [step]);
     assert_eq!(report.mismatches.len(), 3);
     assert_eq!(report.retries, 2);
     assert!(!passes_strict_lane(&report));
-    write_gate_evidence(
-        "gate_a_persistently_wrong_observation_fails_strict",
+    write_fault_evidence(
+        "persistently_wrong_observation_fails_strict",
         &format!("x5 misread at step {step} on every state read"),
         &[&strict_report, &report],
     );
@@ -503,7 +503,7 @@ fn gate_a_persistently_wrong_observation_fails_strict() {
 /// and at the steps after it that replay reaches with the damage, and
 /// nowhere before it or after the next checkpoint.
 #[test]
-fn gate_a_corrupted_replay_fails_strict() {
+fn corrupted_replay_fails_strict() {
     let mut rec = record("loop_counter");
     let (step, next_checkpoint) = replayed_step(&rec);
     // x27 is callee-saved and not used by this code, so the flipped bit
@@ -515,12 +515,12 @@ fn gate_a_corrupted_replay_fails_strict() {
     });
     let report = rec.verify(STRICT).expect("verify");
     println!(
-        "gate a (x27 damaged in the replay process at step {step}, next checkpoint {next_checkpoint}): {}; failed points {:?}",
+        "damaged replay (x27 damaged in the replay process at step {step}, next checkpoint {next_checkpoint}): {}; failed points {:?}",
         describe(&report),
         report.failed_points
     );
-    write_gate_evidence(
-        "gate_a_corrupted_replay_fails_strict",
+    write_fault_evidence(
+        "corrupted_replay_fails_strict",
         &format!("low bit of x27 flipped in the replay process after replay step {step}"),
         &[&report],
     );
@@ -544,18 +544,18 @@ fn gate_a_corrupted_replay_fails_strict() {
 /// (b) A state that cannot be read fails strict as an acquisition error. It
 /// is not a mismatch and it is not compared as zeroes.
 #[test]
-fn gate_b_unavailable_state_fails_strict_as_an_acquisition_error() {
+fn unavailable_state_fails_strict_as_an_acquisition_error() {
     let mut rec = record("loop_counter");
     let total = rec.total_steps();
     let (step, _) = replayed_step(&rec);
     rec.inject_fault(FaultPlan::FailReadAt { step });
     let report = rec.verify(STRICT).expect("verify");
     println!(
-        "gate b (state read at step {step} fails): {}",
+        "unavailable state (state read at step {step} fails): {}",
         describe(&report)
     );
-    write_gate_evidence(
-        "gate_b_unavailable_state_fails_strict_as_an_acquisition_error",
+    write_fault_evidence(
+        "unavailable_state_fails_strict_as_an_acquisition_error",
         &format!("every state read at step {step} fails"),
         &[&report],
     );
@@ -580,7 +580,7 @@ fn gate_b_unavailable_state_fails_strict_as_an_acquisition_error() {
 /// time, although a second attempt would match. The diagnostic run of the
 /// same fault says "matched after 1 retries" and is not a strict pass.
 #[test]
-fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
+fn intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
     let fault = |step| FaultPlan::PerturbRegister {
         step,
         reg: 5,
@@ -595,7 +595,7 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
         rec.inject_fault(fault(step));
         let report = rec.verify(STRICT).expect("verify");
         println!(
-            "gate c (x5 misread at step {step}, first read only): {}",
+            "intermittent mismatch (x5 misread at step {step}, first read only): {}",
             describe(&report)
         );
         assert!(!passes_strict_lane(&report));
@@ -630,7 +630,7 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
         })
         .expect("verify");
     let text = describe(&report);
-    println!("gate c, diagnostic: {text}");
+    println!("intermittent mismatch, diagnostic: {text}");
     assert!(report.failed_points.is_empty());
     assert_eq!(report.retries, 1);
     assert_eq!(report.mismatches.len(), 1);
@@ -646,8 +646,8 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
     assert!(text.starts_with("DIAGNOSTIC"), "{text}");
     let mut all: Vec<&FidelityReport> = strict_reports.iter().collect();
     all.push(&report);
-    write_gate_evidence(
-        "gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it",
+    write_fault_evidence(
+        "intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it",
         &format!("x5 misread at step {step} on the first state read only"),
         &all,
     );
@@ -657,7 +657,7 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
     );
 }
 
-// ---- diagnostic, not a gate ---------------------------------------------------
+// ---- diagnostic, not a pass/fail check ---------------------------------------------------
 
 /// Diagnostic only: verify every fixture allowing several attempts per point
 /// and print how many retries were needed. It asserts nothing about the
@@ -665,7 +665,7 @@ fn gate_c_intermittent_mismatch_fails_strict_and_diagnostic_only_reports_it() {
 /// `CHRONOS_DIAG_ATTEMPTS=<n> cargo test -p chronos-record --test replay_fidelity
 /// diagnostic_retry_report -- --ignored --nocapture`.
 #[test]
-#[ignore = "diagnostic: allows retries and reports them; not a gate"]
+#[ignore = "diagnostic: allows retries and reports them; not a pass/fail check"]
 fn diagnostic_retry_report() {
     let max_attempts = std::env::var("CHRONOS_DIAG_ATTEMPTS")
         .ok()

@@ -5,14 +5,14 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod c_common;
+mod common;
 
-use c_common::{brk, err, example, live, local, ok, repo};
 use chronos_cli::ui::RecorderBackend;
 use chronos_server::{
     BackendKind, Command, DebugBackend, ErrorCode, LocalsResponse, Registers, Status, StopReason,
     Timeline, Verb,
 };
+use common::{brk, err, example, live, local, ok, repo};
 
 #[test]
 fn a_session_is_initializing_until_started_and_then_at_the_end_of_the_recording() {

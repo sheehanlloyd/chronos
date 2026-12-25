@@ -3,7 +3,7 @@
 //! the program must all tell the same story.
 //!
 //! The debugger-side half (record the fixture, stop at each point and
-//! compare) is in `b2_obs_state_engine.rs` and uses the same table.
+//! compare) is in `obs_state_engine.rs` and uses the same table.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -56,7 +56,7 @@ fn build(extra: &[&str], out: &std::path::Path) {
 }
 
 /// The committed JSON is exactly what the model produces. Regenerate
-/// with `CHRONOS_BLESS=1 cargo test -p chronos-tests --test b2_obs_state`.
+/// with `CHRONOS_BLESS=1 cargo test -p chronos-tests --test obs_state`.
 #[test]
 fn committed_table_matches_the_model() {
     let model = obs_state_model();

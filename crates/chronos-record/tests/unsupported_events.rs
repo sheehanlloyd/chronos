@@ -7,10 +7,10 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "linux"))]
 
-mod a_common;
+mod common;
 
-use a_common::{assert_no_descendants, example, serial};
 use chronos_record::{RecordError, Recorder, UnsupportedEvent};
+use common::{assert_no_descendants, example, serial};
 
 #[test]
 fn a_signal_raised_during_recording_is_rejected_by_name() {

@@ -7,7 +7,7 @@ is `chronos-bench`). The split of the debugger crates lets the DWARF layer be
 unit-tested without a live process and keeps the `unsafe` and the
 architecture-specific code each in one place.
 
-Engine semantics are in [ENGINE_CONTRACT.md](ENGINE_CONTRACT.md), record and
+Engine semantics are in [ENGINE.md](ENGINE.md), record and
 replay in [REPLAY.md](REPLAY.md), and the web UI's API in
 [UI_API.md](UI_API.md).
 
