@@ -288,15 +288,23 @@ impl Expectations {
 /// hold a statement count: a marker has to follow a `;` on its line, so
 /// prose that merely mentions the convention is not picked up.
 pub fn scan_points(source: &str) -> Vec<(String, u64)> {
+    scan_markers(source, "POINT")
+}
+
+/// Find `/* <tag>: <name> */` markers that follow a statement on their
+/// line. [`scan_points`] is this with the tag `POINT`; the benchmark
+/// fixtures use `BENCH` and generated programs use `MARK`.
+pub fn scan_markers(source: &str, tag: &str) -> Vec<(String, u64)> {
+    let open = format!("/* {tag}:");
     let mut out = Vec::new();
     for (idx, line) in source.lines().enumerate() {
-        let Some(pos) = line.find("/* POINT:") else {
+        let Some(pos) = line.find(&open) else {
             continue;
         };
         if !line[..pos].contains(';') {
             continue;
         }
-        let rest = &line[pos + "/* POINT:".len()..];
+        let rest = &line[pos + open.len()..];
         let name = rest.split("*/").next().unwrap_or("").trim();
         if !name.is_empty() {
             out.push((name.to_string(), idx as u64 + 1));
@@ -610,6 +618,13 @@ mod tests {
             scan_points(src),
             [("first".to_string(), 2), ("second".to_string(), 4)]
         );
+    }
+
+    #[test]
+    fn scan_markers_uses_the_given_tag() {
+        let src = "a = 1; /* BENCH: dense */\nb = 2; /* POINT: other */\n";
+        assert_eq!(scan_markers(src, "BENCH"), [("dense".to_string(), 1)]);
+        assert_eq!(scan_markers(src, "POINT"), [("other".to_string(), 2)]);
     }
 
     #[test]

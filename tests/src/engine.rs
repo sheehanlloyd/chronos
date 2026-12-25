@@ -255,6 +255,15 @@ impl Engine for UnwiredEngine {
     }
 }
 
+/// The engine attached to this build of the tooling.
+///
+/// This is the single place where a real engine gets plugged in: the
+/// fuzz replay lane and the benchmark harness both ask here. Nothing is
+/// attached yet, so the answer is [`UnwiredEngine`].
+pub fn attached_engine() -> Box<dyn Engine> {
+    Box::new(UnwiredEngine)
+}
+
 /// Move the cursor to the `hit`-th arrival (counting from 1) at `at`,
 /// scanning forward from the start of the recording.
 ///

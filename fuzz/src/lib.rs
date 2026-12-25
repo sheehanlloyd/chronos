@@ -28,14 +28,11 @@ use std::time::{Duration, Instant};
 
 use chronos_tests::Watchdog;
 
-/// The engine the replay lane records with.
-///
-/// No engine is attached yet, so this is the placeholder that refuses
-/// every recording with a "not wired" error. Attaching the real engine
-/// means returning an implementation of [`chronos_tests::engine::Engine`]
-/// here; nothing else in the lane changes.
+/// The engine the replay lane records with: whatever is attached in
+/// [`chronos_tests::engine::attached_engine`]. Until a real engine is
+/// attached there, every recording is refused with a "not wired" error.
 pub fn attached_engine() -> Box<dyn chronos_tests::engine::Engine> {
-    Box::new(chronos_tests::engine::UnwiredEngine)
+    chronos_tests::engine::attached_engine()
 }
 
 /// Version of the Rust compiler this crate was built with.
