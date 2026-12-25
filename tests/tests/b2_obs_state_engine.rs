@@ -213,21 +213,27 @@ fn points_at_and_next_to_checkpoint_boundaries_match_the_table() {
         },
     );
     assert!(baseline.disagreements.is_empty());
-    // For each case pick a loop arrival and a checkpoint interval between
-    // 16 and 256 that puts a checkpoint exactly at, one step after, or
-    // one step before the arrival's step.
-    let pick = |offset: i64| -> (u32, u64, u64) {
+    // For each case, candidates are a loop arrival and a checkpoint
+    // interval between 16 and 256 that would put a checkpoint exactly at,
+    // one step after, or one step before the arrival's step in the
+    // baseline recording. A recording made with another interval can be a
+    // step or two shorter (see b1_step_count.rs in chronos-record), so the
+    // arrival's class is read from the new recording, and the next
+    // candidate is tried if the arrival did not land where intended. Every
+    // recording made on the way must agree with the table.
+    let candidates = |offset: i64| -> Vec<(u32, u64)> {
         baseline
             .arrival_steps
             .iter()
             .filter(|(name, hit, _)| name == "loop_body" && (8..=40).contains(hit))
-            .find_map(|(_, hit, step)| {
+            .filter_map(|(_, hit, step)| {
                 let checkpoint = step.checked_add_signed(offset)?;
                 (16..=256u64)
                     .find(|d| checkpoint % d == 0)
-                    .map(|d| (*hit, *step, d))
+                    .map(|d| (*hit, d))
             })
-            .expect("a loop arrival with a usable interval")
+            .take(6)
+            .collect()
     };
     let mut evidence = Vec::new();
     for (offset, what, class) in [
@@ -235,35 +241,48 @@ fn points_at_and_next_to_checkpoint_boundaries_match_the_table() {
         (1, "just before", Boundary::BeforeCheckpoint),
         (-1, "just after", Boundary::AfterCheckpoint),
     ] {
-        let (hit, step, interval) = pick(offset);
-        let report = check(
-            &s,
-            &CheckOptions {
-                fault: None,
-                checkpoint_interval: Some(interval),
-                skip_verify: true,
-            },
-        );
+        let mut found = None;
+        for (hit, interval) in candidates(offset) {
+            let report = check(
+                &s,
+                &CheckOptions {
+                    fault: None,
+                    checkpoint_interval: Some(interval),
+                    skip_verify: true,
+                },
+            );
+            assert!(
+                report.disagreements.is_empty(),
+                "interval {interval}: {:#?}",
+                report.disagreements
+            );
+            assert_eq!(report.arrivals_checked, 62);
+            let step = report
+                .arrival_steps
+                .iter()
+                .find(|(name, h, _)| name == "loop_body" && *h == hit)
+                .map(|(_, _, step)| *step)
+                .expect("the arrival exists in this recording");
+            let checkpoints: Vec<u64> = (0..=report.total_steps)
+                .step_by(interval as usize)
+                .collect();
+            if Boundary::classify(step, report.total_steps, &checkpoints) == class {
+                found = Some((hit, step, interval, report));
+                break;
+            }
+            println!(
+                "obs_state, checkpoint every {interval} steps: loop_body#{hit} is at step {step}, \
+                 not {what} a checkpoint in this recording; trying the next candidate"
+            );
+        }
+        let (hit, step, interval, report) =
+            found.unwrap_or_else(|| panic!("no recording puts a loop arrival {what} a checkpoint"));
         println!(
             "obs_state, checkpoint every {interval} steps: loop_body#{hit} at step {step} is {what} a checkpoint; \
              arrivals by class {:?}; {} comparisons, {} disagreements",
             by_name(&report.arrivals_by_boundary),
             report.comparisons(),
             report.disagreements.len(),
-        );
-        assert!(
-            report.disagreements.is_empty(),
-            "interval {interval}: {:#?}",
-            report.disagreements
-        );
-        assert_eq!(report.arrivals_checked, 62);
-        assert_eq!(
-            Boundary::classify(step, report.total_steps, &{
-                (0..=report.total_steps)
-                    .step_by(interval as usize)
-                    .collect::<Vec<_>>()
-            }),
-            class
         );
         let b = report.boundaries;
         let count = match what {
